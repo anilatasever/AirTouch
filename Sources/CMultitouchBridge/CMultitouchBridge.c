@@ -4,6 +4,7 @@
 #include <dlfcn.h>
 #include <math.h>
 #include <os/lock.h>
+#include <sched.h>
 #include <stdatomic.h>
 #include <stddef.h>
 #include <string.h>
@@ -74,6 +75,7 @@ static _Atomic(ATStatusHandler) g_status_handler = NULL;
 static _Atomic(void *) g_handler_context = NULL;
 static _Atomic int32_t g_status = ATBridgeStatusIdle;
 static _Atomic int32_t g_consecutive_invalid_frames = 0;
+static _Atomic int32_t g_in_flight_callbacks = 0;
 
 // Lock-free atomic snapshot fields read by ClickTap
 static _Atomic int32_t g_atomic_active_fingers = 0;
@@ -208,6 +210,9 @@ bool at_bridge_validate_and_convert(
         if (maj < 0.0f || maj > 500.0f || minA < 0.0f || minA > 500.0f) {
             return false;
         }
+        if (fabsf(vx) > 1000.0f || fabsf(vy) > 1000.0f || tot < -10.0f || tot > 10000.0f) {
+            return false;
+        }
 
         ATTouchSample *dst = &outFrame->touches[i];
         dst->identifier = src->pathIndex;
@@ -234,7 +239,9 @@ static int mt_contact_callback(
     double timestamp,
     int frameNumber
 ) {
+    atomic_fetch_add_explicit(&g_in_flight_callbacks, 1, memory_order_acq_rel);
     if (atomic_load_explicit(&g_status, memory_order_acquire) != ATBridgeStatusRunning) {
+        atomic_fetch_sub_explicit(&g_in_flight_callbacks, 1, memory_order_acq_rel);
         return 0;
     }
 
@@ -276,6 +283,7 @@ static int mt_contact_callback(
                 }
             }
         }
+        atomic_fetch_sub_explicit(&g_in_flight_callbacks, 1, memory_order_acq_rel);
         return 0;
     }
 
@@ -314,6 +322,7 @@ static int mt_contact_callback(
         fh(&frame, ctx);
     }
 
+    atomic_fetch_sub_explicit(&g_in_flight_callbacks, 1, memory_order_acq_rel);
     return 0;
 }
 
@@ -323,13 +332,29 @@ static void stop_devices_locked(void) {
         currentCount = AT_MAX_DEVICES;
     }
 
-    // Strict shutdown sequence: Unregister -> Stop -> Release
+    // Strict shutdown sequence: Unregister -> Stop -> Drain In-Flight -> Release
     if (g_mt.loaded) {
         for (int32_t i = 0; i < currentCount; i++) {
             MTDeviceRef dev = g_slots[i].deviceRef;
             if (dev) {
                 g_mt.unregisterCallback(dev, mt_contact_callback);
                 g_mt.stop(dev);
+            }
+        }
+    }
+
+    // Drain any in-flight HID thread callback before mutating g_slots or releasing devices
+    for (int spin = 0; spin < 10000; spin++) {
+        if (atomic_load_explicit(&g_in_flight_callbacks, memory_order_acquire) == 0) {
+            break;
+        }
+        sched_yield();
+    }
+
+    if (g_mt.loaded) {
+        for (int32_t i = 0; i < currentCount; i++) {
+            MTDeviceRef dev = g_slots[i].deviceRef;
+            if (dev) {
                 g_mt.release(dev);
             }
         }

@@ -5,8 +5,12 @@ import CoreGraphics
 import Foundation
 
 public enum EventPoster {
-    /// Magic user-data tag stamped on every event posted by AirTouch so ClickTap never re-intercepts it.
-    public static let syntheticEventTag: Int64 = 0x4154_4348 // "ATCH"
+    /// Per-launch cryptographically random non-zero nonce stamped on every event posted by AirTouch
+    /// so external processes cannot guess or spoof our synthetic event bypass tag.
+    public static let syntheticEventTag: Int64 = {
+        var rng = SystemRandomNumberGenerator()
+        return Int64.random(in: 1...Int64.max, using: &rng)
+    }()
 
     public static func postMouseClick(_ kind: MouseClickKind) {
         let location = CGEvent(source: nil)?.location ?? .zero

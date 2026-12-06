@@ -125,6 +125,11 @@ public final class AXWindowManager {
     /// Temporarily disables AXEnhancedUserInterface (fixes Electron/Chrome/Safari animation lag)
     /// and applies 2-stage Position -> Size -> Position so cross-monitor moves never clip.
     private func applyFrame(_ target: Rect2D, to window: AXUIElement, appElement: AXUIElement) -> Bool {
+        guard target.x.isFinite, target.y.isFinite,
+              target.width.isFinite, target.height.isFinite,
+              target.width > 0, target.height > 0 else {
+            return false
+        }
         var enhancedRef: CFTypeRef?
         var hadEnhancedUI = false
         if AXUIElementCopyAttributeValue(appElement, "AXEnhancedUserInterface" as CFString, &enhancedRef) == .success,

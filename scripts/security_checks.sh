@@ -10,14 +10,30 @@ FAILURES=0
 pass() { echo "[PASS] $1"; }
 fail() { echo "[FAIL] $1" >&2; FAILURES=$((FAILURES + 1)); }
 
-echo "=== AirTouch Security & Hardening Verification ==="
+echo "=== AirTouch Deep Security & Hardening Verification ==="
 
 if [[ ! -f "$BIN_PATH" ]]; then
     fail "Release bundle binary missing ($BIN_PATH). Run ./scripts/bundle.sh first."
     exit 1
 fi
 
-# 1. Zero network frameworks linked
+# 1. Mach-O PIE & ARM64 check
+HEADER="$(otool -hv "$BIN_PATH")"
+if echo "$HEADER" | grep -q "ARM64" && echo "$HEADER" | grep -q "PIE"; then
+    pass "Mach-O binary is thin ARM64 with PIE enabled"
+else
+    fail "Mach-O binary missing ARM64 or PIE flag"
+fi
+
+# 2. LC_RPATH hygiene (no @loader_path, @executable_path, or CLT build-machine paths)
+BAD_RPATHS="$(otool -l "$BIN_PATH" | awk '/cmd LC_RPATH/{getline; getline; print $2}' | grep -v '^/usr/lib/swift$' || true)"
+if [[ -n "$BAD_RPATHS" ]]; then
+    fail "Unexpected LC_RPATH entries present (rpath hijack surface): $BAD_RPATHS"
+else
+    pass "No unsafe LC_RPATH entries (@loader_path / build paths stripped)"
+fi
+
+# 3. Zero network frameworks linked
 LINKED="$(otool -L "$BIN_PATH")"
 if echo "$LINKED" | grep -qiE "CFNetwork|Network\.framework|libnetwork"; then
     fail "Unexpected network framework linked in binary!"
@@ -26,7 +42,7 @@ else
     pass "Zero network frameworks linked (otool -L)"
 fi
 
-# 2. Zero forbidden shell / code execution symbols in undefined imports
+# 4. Zero forbidden shell / code execution symbols in undefined imports
 SYMS="$(nm -u "$BIN_PATH")"
 if echo "$SYMS" | grep -qE "(^| )_(system|popen|execl|execv|execvp|posix_spawn)$"; then
     fail "Forbidden raw process/shell C symbol imported!"
@@ -35,15 +51,22 @@ else
     pass "No forbidden C shell symbols (_system/_popen/_exec*) imported"
 fi
 
-# 3. Zero forbidden strings (/bin/sh, /bin/zsh, /bin/bash, NSAppleScript, URLSession) in our source code
-if grep -rnE "((^|[^A-Za-z0-9_])/bin/(sh|zsh|bash)\b|NSAppleScript|URLSession|NWConnection|CFStreamCreatePair|dlopen\([^k])" "$ROOT_DIR/Sources" >/dev/null 2>&1; then
-    fail "Forbidden shell/network/AppleScript/dynamic-dlopen pattern found in Sources/"
-    grep -rnE "((^|[^A-Za-z0-9_])/bin/(sh|zsh|bash)\b|NSAppleScript|URLSession|NWConnection|CFStreamCreatePair|dlopen\([^k])" "$ROOT_DIR/Sources"
+# 5. Zero forbidden shell, AppleScript, network, HID-open, or logging APIs in Sources/
+if grep -rnE "((^|[^A-Za-z0-9_])/bin/(sh|zsh|bash)\b|NSAppleScript|URLSession|NWConnection|CFStreamCreatePair|IOHIDManagerOpen|\b(print|debugPrint|NSLog|os_log)\s*\(|dlopen\([^k])" "$ROOT_DIR/Sources" >/dev/null 2>&1; then
+    fail "Forbidden shell/network/AppleScript/HID-open/logging pattern found in Sources/"
+    grep -rnE "((^|[^A-Za-z0-9_])/bin/(sh|zsh|bash)\b|NSAppleScript|URLSession|NWConnection|CFStreamCreatePair|IOHIDManagerOpen|\b(print|debugPrint|NSLog|os_log)\s*\(|dlopen\([^k])" "$ROOT_DIR/Sources"
 else
-    pass "No forbidden shell, AppleScript, or network APIs in Sources/"
+    pass "Zero forbidden shell, AppleScript, network, IOHIDManagerOpen, or logging calls in Sources/"
 fi
 
-# 4. Verify Process() only launches /usr/bin/shortcuts with "--"
+# 6. Zero global keyboard CGEventTap masks
+if grep -rnE "CGEventType\.(keyDown|keyUp|flagsChanged)" "$ROOT_DIR/Sources" >/dev/null 2>&1; then
+    fail "Global keyboard CGEventTap mask detected!"
+else
+    pass "Zero global keyboard CGEventTap masks in Sources/"
+fi
+
+# 7. Verify Process() only launches /usr/bin/shortcuts with "--"
 PROC_LINES="$(grep -rn "Process()" "$ROOT_DIR/Sources" || true)"
 PROC_COUNT="$(echo "$PROC_LINES" | sed '/^$/d' | wc -l | tr -d ' ')"
 if [[ "$PROC_COUNT" -le 1 ]]; then
@@ -61,7 +84,7 @@ else
     echo "$PROC_LINES"
 fi
 
-# 5. Verify single unsafe C bridge boundary
+# 8. Verify single unsafe C bridge boundary
 UNSAFE_SWIFT="$(grep -rnE "dlopen|dlsym|UnsafeMutablePointer|UnsafeRawPointer" "$ROOT_DIR/Sources/AirTouchCore" "$ROOT_DIR/Sources/AirTouchApp" 2>/dev/null || true)"
 if [[ -n "$UNSAFE_SWIFT" ]]; then
     fail "Raw pointer/dlopen found outside CMultitouchBridge/AirTouchSystem!"
@@ -70,7 +93,23 @@ else
     pass "No dlopen/dlsym/raw pointers in AirTouchCore or AirTouchApp"
 fi
 
-# 6. Verify code signature, Hardened Runtime, and empty entitlements
+# 9. Clang Static Analyzer + pedantic warnings on CMultitouchBridge.c
+SDK_PATH="$(xcrun --show-sdk-path)"
+ANALYZE_OUT="$(clang --analyze -Xanalyzer -analyzer-output=text \
+    -Wall -Wextra -Wconversion -Wshadow -Wformat=2 -Wstrict-prototypes -Wundef \
+    -isysroot "$SDK_PATH" \
+    -I"$ROOT_DIR/Sources/CMultitouchBridge/include" \
+    "$ROOT_DIR/Sources/CMultitouchBridge/CMultitouchBridge.c" \
+    -o /tmp/airtouch_csa.plist 2>&1 || true)"
+rm -f /tmp/airtouch_csa.plist
+if [[ -n "$ANALYZE_OUT" ]]; then
+    fail "Clang Static Analyzer reported findings on CMultitouchBridge.c:"
+    echo "$ANALYZE_OUT"
+else
+    pass "Clang Static Analyzer + pedantic C warnings: 0 findings on CMultitouchBridge.c"
+fi
+
+# 10. Verify code signature, Hardened Runtime, and strictly empty entitlements
 if codesign --verify --deep --strict "$APP_BUNDLE" >/dev/null 2>&1; then
     pass "codesign --verify --deep --strict passed"
 else
@@ -90,14 +129,20 @@ else
     fail "Unexpected non-empty entitlements in signature"
 fi
 
-# 7. Verify Info.plist has no URL schemes, no AppleScript dictionary, LSUIElement=true
+# 11. Verify Info.plist has no URL schemes, no AppleScript dictionary, no user path leaks
 if grep -q "CFBundleURLTypes" "$APP_BUNDLE/Contents/Info.plist" || grep -q "NSAppleScriptEnabled" "$APP_BUNDLE/Contents/Info.plist"; then
     fail "Unexpected external entry point (URL scheme or AppleScript) in Info.plist"
 else
     pass "Info.plist has no URL scheme or AppleScript entry points"
 fi
 
-# 8. If config exists, verify 0600 permissions
+if strings "$BIN_PATH" | grep -q "/Users/"; then
+    fail "Local filesystem user path leaked in Release binary!"
+else
+    pass "Zero local user filesystem paths leaked in Release binary"
+fi
+
+# 12. If config exists, verify 0600 permissions
 CONFIG_PATH="$HOME/Library/Application Support/AirTouch/config.json"
 if [[ -f "$CONFIG_PATH" ]]; then
     PERMS="$(stat -f '%Lp' "$CONFIG_PATH")"
@@ -110,8 +155,8 @@ else
     pass "config.json not yet created (will be enforced to 0600 on save)"
 fi
 
-# 9. If AirTouch is currently running, check lsof -i is empty
-PIDS="$(pgrep -x AirTouch || true)"
+# 13. If AirTouch is currently running, check lsof -i is empty
+PIDS="$(pgrep -x AirTouch 2>/dev/null || true)"
 if [[ -n "$PIDS" ]]; then
     for PID in $PIDS; do
         NET_OPEN="$(lsof -nP -i -a -p "$PID" 2>/dev/null || true)"

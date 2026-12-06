@@ -31,6 +31,13 @@ cp "$BIN_PATH" "$MACOS_DIR/$APP_NAME"
 chmod 755 "$MACOS_DIR/$APP_NAME"
 cp "$ROOT_DIR/Support/Info.plist" "$CONTENTS_DIR/Info.plist"
 
+# Strip unneeded LC_RPATH entries (all linked dylibs use absolute /System or /usr/lib paths)
+for RPATH in $(otool -l "$MACOS_DIR/$APP_NAME" | awk '/cmd LC_RPATH/{getline; getline; print $2}'); do
+    if [[ "$RPATH" != "/usr/lib/swift" ]]; then
+        install_name_tool -delete_rpath "$RPATH" "$MACOS_DIR/$APP_NAME" 2>/dev/null || true
+    fi
+done
+
 # Copy localization resources directly into Contents/Resources for standard macOS lookup
 cp -R "$ROOT_DIR/Sources/AirTouchApp/Resources/tr.lproj" "$RESOURCES_DIR/"
 cp -R "$ROOT_DIR/Sources/AirTouchApp/Resources/en.lproj" "$RESOURCES_DIR/"

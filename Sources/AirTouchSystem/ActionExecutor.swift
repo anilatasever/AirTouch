@@ -1,11 +1,22 @@
 import AirTouchCore
 import AppKit
 import Foundation
+import os
 
 @MainActor
 public final class ActionExecutor {
     public let windowManager = AXWindowManager()
     private let shortcutsQueue = DispatchQueue(label: "com.local.airtouch.shortcuts", qos: .utility)
+
+    private struct ShortcutLimiter: Sendable {
+        var activeCount: Int = 0
+        var lastLaunchTime: CFAbsoluteTime = 0
+    }
+
+    private let shortcutLimiter = OSAllocatedUnfairLock(initialState: ShortcutLimiter())
+    nonisolated private static let maxConcurrentShortcuts = 2
+    nonisolated private static let minShortcutIntervalSeconds: CFAbsoluteTime = 0.75
+    nonisolated private static let shortcutTimeoutSeconds: TimeInterval = 30.0
 
     public init() {}
 
@@ -54,13 +65,29 @@ public final class ActionExecutor {
             guard let safeName = Action.validatedShortcutName(rawName) else {
                 return false
             }
-            runValidatedShortcut(named: safeName)
-            return true
+            return runValidatedShortcut(named: safeName)
         }
     }
 
-    /// Launches `/usr/bin/shortcuts` directly without any shell and with `--` option terminator.
-    private func runValidatedShortcut(named safeName: String) {
+    /// Launches `/usr/bin/shortcuts` directly without any shell, with `--` option terminator,
+    /// concurrency cap (max 2), rate limit (0.75s), and 30s timeout guard.
+    @discardableResult
+    private func runValidatedShortcut(named safeName: String) -> Bool {
+        let now = CFAbsoluteTimeGetCurrent()
+        let allowed = shortcutLimiter.withLock { st -> Bool in
+            if st.activeCount >= Self.maxConcurrentShortcuts {
+                return false
+            }
+            if (now - st.lastLaunchTime) < Self.minShortcutIntervalSeconds {
+                return false
+            }
+            st.activeCount += 1
+            st.lastLaunchTime = now
+            return true
+        }
+        guard allowed else { return false }
+
+        let limiter = self.shortcutLimiter
         shortcutsQueue.async {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
@@ -68,7 +95,24 @@ public final class ActionExecutor {
             process.standardInput = FileHandle.nullDevice
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice
-            try? process.run()
+
+            let sem = DispatchSemaphore(value: 0)
+            process.terminationHandler = { _ in sem.signal() }
+
+            do {
+                try process.run()
+                if sem.wait(timeout: .now() + Self.shortcutTimeoutSeconds) == .timedOut,
+                   process.isRunning {
+                    process.terminate()
+                }
+            } catch {
+                // Failed to start; fall through to decrement active count
+            }
+
+            limiter.withLock { st in
+                st.activeCount = max(0, st.activeCount - 1)
+            }
         }
+        return true
     }
 }

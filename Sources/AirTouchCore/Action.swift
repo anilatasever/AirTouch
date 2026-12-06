@@ -92,7 +92,8 @@ public enum Action: Codable, Sendable, Equatable, Hashable {
     case openURL(String)
     case runShortcut(name: String)
 
-    /// Validates an HTTP/HTTPS URL strictly. Rejects file:, javascript:, data:, and custom schemes.
+    /// Validates an HTTP/HTTPS URL strictly. Rejects file:, javascript:, data:, custom schemes,
+    /// control characters, and embedded user/password credentials (phishing/confusion protection).
     public static func validatedURL(from raw: String) -> URL? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 2048 else { return nil }
@@ -104,6 +105,8 @@ public enum Action: Codable, Sendable, Equatable, Hashable {
         guard let components = URLComponents(string: trimmed),
               let scheme = components.scheme?.lowercased(),
               scheme == "http" || scheme == "https",
+              components.user == nil,
+              components.password == nil,
               let host = components.host,
               !host.isEmpty,
               let url = components.url else {
@@ -112,13 +115,18 @@ public enum Action: Codable, Sendable, Equatable, Hashable {
         return url
     }
 
-    /// Validates a Shortcuts.app shortcut name against CLI option/control injection.
+    /// Validates a Shortcuts.app shortcut name against CLI flag injection, control chars,
+    /// and Unicode BiDi/format spoofing characters.
     public static func validatedShortcutName(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 200 else { return nil }
         guard !trimmed.hasPrefix("-") else { return nil }
         for scalar in trimmed.unicodeScalars {
-            if scalar.value < 0x20 || scalar.value == 0x7F {
+            let v = scalar.value
+            if v < 0x20 || v == 0x7F || v == 0xFEFF ||
+               (v >= 0x200E && v <= 0x200F) ||
+               (v >= 0x202A && v <= 0x202E) ||
+               (v >= 0x2066 && v <= 0x2069) {
                 return nil
             }
         }

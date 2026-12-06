@@ -7,6 +7,9 @@ public enum ConfigError: Error, Sendable, Equatable {
     case tooManyRules(Int)
     case tooManyExcludedApps(Int)
     case unknownTopLevelKeys([String])
+    case unknownNestedKeys(section: String, keys: [String])
+    case duplicateRuleID(UUID)
+    case unsafeFileType
     case invalidRule(index: Int)
     case invalidExcludedBundleID(String)
     case invalidSensitivity
@@ -120,9 +123,14 @@ public struct AirTouchConfig: Codable, Sendable, Equatable {
         guard excludedAppBundleIDs.count <= Self.maxExcludedAppCount else {
             throw ConfigError.tooManyExcludedApps(excludedAppBundleIDs.count)
         }
+        var seenIDs = Set<UUID>()
+        seenIDs.reserveCapacity(rules.count)
         for (idx, rule) in rules.enumerated() {
             if !rule.isValid {
                 throw ConfigError.invalidRule(index: idx)
+            }
+            if !seenIDs.insert(rule.id).inserted {
+                throw ConfigError.duplicateRuleID(rule.id)
             }
         }
         for bid in excludedAppBundleIDs {
@@ -150,6 +158,37 @@ public enum ConfigStore {
         "hudFeedbackEnabled",
         "pauseInFullScreen",
         "launchAtLogin"
+    ]
+
+    private static let allowedRuleKeys: Set<String> = [
+        "id",
+        "name",
+        "trigger",
+        "action",
+        "appBundleID",
+        "isEnabled",
+        "requiresManualConfirmation"
+    ]
+
+    private static let allowedSensitivityKeys: Set<String> = [
+        "tapMaxDuration",
+        "tapMaxMovement",
+        "swipeMinDistance",
+        "swipeDirectionRatio",
+        "pinchMinScaleDelta",
+        "tipTapMaxDuration",
+        "holdMinDuration",
+        "cooldownDuration",
+        "cornerSize",
+        "windowGap"
+    ]
+
+    private static let allowedPalmKeys: Set<String> = [
+        "enabled",
+        "maxMajorAxis",
+        "maxMinorAxis",
+        "edgeExclusionWidth",
+        "typingGuardSeconds"
     ]
 
     public static var defaultConfigURL: URL {
@@ -180,6 +219,28 @@ public enum ConfigStore {
         let unknownKeys = Set(dict.keys).subtracting(allowedTopLevelKeys)
         if !unknownKeys.isEmpty {
             throw ConfigError.unknownTopLevelKeys(unknownKeys.sorted())
+        }
+        if let sensDict = dict["sensitivity"] as? [String: Any] {
+            let extra = Set(sensDict.keys).subtracting(allowedSensitivityKeys)
+            if !extra.isEmpty {
+                throw ConfigError.unknownNestedKeys(section: "sensitivity", keys: extra.sorted())
+            }
+        }
+        if let palmDict = dict["palmRejection"] as? [String: Any] {
+            let extra = Set(palmDict.keys).subtracting(allowedPalmKeys)
+            if !extra.isEmpty {
+                throw ConfigError.unknownNestedKeys(section: "palmRejection", keys: extra.sorted())
+            }
+        }
+        if let rawRules = dict["rules"] as? [Any] {
+            for (idx, item) in rawRules.enumerated() {
+                if let rDict = item as? [String: Any] {
+                    let extra = Set(rDict.keys).subtracting(allowedRuleKeys)
+                    if !extra.isEmpty {
+                        throw ConfigError.unknownNestedKeys(section: "rules[\(idx)]", keys: extra.sorted())
+                    }
+                }
+            }
         }
 
         let decoder = JSONDecoder()
@@ -218,16 +279,47 @@ public enum ConfigStore {
         return data
     }
 
+    /// Loads config safely without following symlinks (`O_NOFOLLOW`) or blocking on FIFOs (`O_NONBLOCK` + `S_ISREG`).
     public static func load(from url: URL = defaultConfigURL) throws -> AirTouchConfig {
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: url.path) else {
-            return .defaultConfig()
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        if fd < 0 {
+            if errno == ENOENT {
+                return .defaultConfig()
+            }
+            if errno == ELOOP {
+                throw ConfigError.unsafeFileType
+            }
+            throw ConfigError.ioFailed("Failed opening config (errno \(errno))")
         }
-        let attrs = try fm.attributesOfItem(atPath: url.path)
-        if let size = attrs[.size] as? Int, size > AirTouchConfig.maxFileBytes {
-            throw ConfigError.fileTooLarge(size)
+        defer { close(fd) }
+
+        var st = stat()
+        guard fstat(fd, &st) == 0 else {
+            throw ConfigError.ioFailed("fstat failed (errno \(errno))")
         }
-        let data = try Data(contentsOf: url)
+        guard (st.st_mode & S_IFMT) == S_IFREG else {
+            throw ConfigError.unsafeFileType
+        }
+        let fileSize = Int(st.st_size)
+        guard fileSize <= AirTouchConfig.maxFileBytes else {
+            throw ConfigError.fileTooLarge(fileSize)
+        }
+
+        var data = Data()
+        data.reserveCapacity(max(0, fileSize))
+        var buf = [UInt8](repeating: 0, count: 16_384)
+        while true {
+            let n = Darwin.read(fd, &buf, buf.count)
+            if n == 0 { break }
+            if n < 0 {
+                if errno == EINTR { continue }
+                throw ConfigError.ioFailed("read failed (errno \(errno))")
+            }
+            if data.count + n > AirTouchConfig.maxFileBytes {
+                throw ConfigError.fileTooLarge(data.count + n)
+            }
+            data.append(buf, count: n)
+        }
         return try decodeStrict(from: data)
     }
 
