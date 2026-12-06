@@ -1,0 +1,567 @@
+import Foundation
+
+/// Zero-allocation deterministic state machine recognizing Trackpad & Magic Mouse gestures.
+public struct GestureEngine: Sendable {
+    public var sensitivity: SensitivitySettings
+    private var trackpadTracker = DeviceGestureTracker(deviceKind: .trackpad)
+    private var magicMouseTracker = DeviceGestureTracker(deviceKind: .magicMouse)
+
+    public init(sensitivity: SensitivitySettings = .default) {
+        self.sensitivity = sensitivity
+    }
+
+    public mutating func reset() {
+        trackpadTracker.reset()
+        magicMouseTracker.reset()
+    }
+
+    /// Called by ClickTap when a physical mouse click occurs so finger-lift afterwards never double-fires a tap.
+    public mutating func notifyPhysicalClick(deviceKind: DeviceKind) {
+        switch deviceKind {
+        case .trackpad:
+            trackpadTracker.markPhysicalClick()
+        case .magicMouse:
+            magicMouseTracker.markPhysicalClick()
+        }
+    }
+
+    public mutating func process(_ filtered: FilteredTouchFrame) -> RecognitionMatch? {
+        switch filtered.frame.deviceKind {
+        case .trackpad:
+            return trackpadTracker.process(filtered, settings: sensitivity)
+        case .magicMouse:
+            return magicMouseTracker.process(filtered, settings: sensitivity)
+        }
+    }
+}
+
+private struct TrackedFinger: Sendable {
+    var identifier: Int32 = -1
+    var startX: Float = 0
+    var startY: Float = 0
+    var currentX: Float = 0
+    var currentY: Float = 0
+    var startTime: Double = 0
+    var maxDisplacement: Float = 0
+    var active: Bool = false
+    var seenThisFrame: Bool = false
+}
+
+/// Fixed 16-slot finger table for zero heap allocations on the hot path.
+private struct FixedFingerTable: Sendable {
+    static let capacity = 16
+    private var s0 = TrackedFinger()
+    private var s1 = TrackedFinger()
+    private var s2 = TrackedFinger()
+    private var s3 = TrackedFinger()
+    private var s4 = TrackedFinger()
+    private var s5 = TrackedFinger()
+    private var s6 = TrackedFinger()
+    private var s7 = TrackedFinger()
+    private var s8 = TrackedFinger()
+    private var s9 = TrackedFinger()
+    private var s10 = TrackedFinger()
+    private var s11 = TrackedFinger()
+    private var s12 = TrackedFinger()
+    private var s13 = TrackedFinger()
+    private var s14 = TrackedFinger()
+    private var s15 = TrackedFinger()
+
+    subscript(index: Int) -> TrackedFinger {
+        get {
+            switch index {
+            case 0: return s0
+            case 1: return s1
+            case 2: return s2
+            case 3: return s3
+            case 4: return s4
+            case 5: return s5
+            case 6: return s6
+            case 7: return s7
+            case 8: return s8
+            case 9: return s9
+            case 10: return s10
+            case 11: return s11
+            case 12: return s12
+            case 13: return s13
+            case 14: return s14
+            case 15: return s15
+            default: return TrackedFinger()
+            }
+        }
+        set {
+            switch index {
+            case 0: s0 = newValue
+            case 1: s1 = newValue
+            case 2: s2 = newValue
+            case 3: s3 = newValue
+            case 4: s4 = newValue
+            case 5: s5 = newValue
+            case 6: s6 = newValue
+            case 7: s7 = newValue
+            case 8: s8 = newValue
+            case 9: s9 = newValue
+            case 10: s10 = newValue
+            case 11: s11 = newValue
+            case 12: s12 = newValue
+            case 13: s13 = newValue
+            case 14: s14 = newValue
+            case 15: s15 = newValue
+            default: break
+            }
+        }
+    }
+
+    mutating func clear() {
+        for i in 0..<Self.capacity {
+            self[i] = TrackedFinger()
+        }
+    }
+
+    mutating func clearSeenFlags() {
+        for i in 0..<Self.capacity where self[i].active {
+            self[i].seenThisFrame = false
+        }
+    }
+
+    func index(ofIdentifier id: Int32) -> Int? {
+        for i in 0..<Self.capacity where self[i].active && self[i].identifier == id {
+            return i
+        }
+        return nil
+    }
+
+    func firstFreeIndex() -> Int? {
+        for i in 0..<Self.capacity where !self[i].active {
+            return i
+        }
+        return nil
+    }
+}
+
+private struct DeviceGestureTracker: Sendable {
+    enum State: Sendable {
+        case idle
+        case tracking
+        case cooldown(until: Double, waitingForLift: Bool)
+    }
+
+    let deviceKind: DeviceKind
+    var state: State = .idle
+    var table = FixedFingerTable()
+
+    // Session metrics
+    var sessionStartTime: Double = 0
+    var peakFingers: Int = 0
+    var maxSessionDisplacement: Float = 0
+    var peakCentroidX: Float = 0.5
+    var peakCentroidY: Float = 0.5
+    var didPhysicalClick: Bool = false
+    var typingSuppressedSession: Bool = false
+
+    // Steady-count baseline (used for Swipe, Pinch, Hold)
+    var baselineFingerCount: Int = 0
+    var baselineStartTime: Double = 0
+    var baselineCentroidX: Float = 0
+    var baselineCentroidY: Float = 0
+    var baselineSpread: Float = 0
+
+    // TipTap tracking
+    var restingCandidateCount: Int = 0
+    var tipTapTapID: Int32 = -1
+    var tipTapTapStartX: Float = 0
+    var tipTapTapStartY: Float = 0
+    var tipTapTapStartTime: Double = 0
+    var tipTapMaxMove: Float = 0
+    var tipTapRestingAvgX: Float = 0
+
+    init(deviceKind: DeviceKind) {
+        self.deviceKind = deviceKind
+    }
+
+    mutating func reset() {
+        state = .idle
+        table.clear()
+        resetSessionMetrics()
+    }
+
+    mutating func markPhysicalClick() {
+        didPhysicalClick = true
+    }
+
+    private mutating func resetSessionMetrics() {
+        sessionStartTime = 0
+        peakFingers = 0
+        maxSessionDisplacement = 0
+        peakCentroidX = 0.5
+        peakCentroidY = 0.5
+        didPhysicalClick = false
+        typingSuppressedSession = false
+        baselineFingerCount = 0
+        baselineStartTime = 0
+        baselineCentroidX = 0
+        baselineCentroidY = 0
+        baselineSpread = 0
+        clearTipTap()
+    }
+
+    private mutating func clearTipTap() {
+        restingCandidateCount = 0
+        tipTapTapID = -1
+        tipTapTapStartX = 0
+        tipTapTapStartY = 0
+        tipTapTapStartTime = 0
+        tipTapMaxMove = 0
+        tipTapRestingAvgX = 0
+    }
+
+    mutating func process(_ filtered: FilteredTouchFrame, settings: SensitivitySettings) -> RecognitionMatch? {
+        let frame = filtered.frame
+        let ts = frame.timestamp
+        let activeNow = frame.activeCount
+
+        // Cooldown handling
+        if case .cooldown(let until, let waitingForLift) = state {
+            if activeNow == 0 {
+                if ts >= until {
+                    state = .idle
+                    table.clear()
+                    resetSessionMetrics()
+                } else {
+                    state = .cooldown(until: until, waitingForLift: false)
+                }
+                return nil
+            }
+            if waitingForLift || ts < until {
+                return nil
+            }
+            state = .idle
+            table.clear()
+            resetSessionMetrics()
+        }
+
+        // Idle -> Tracking transition
+        if case .idle = state {
+            if activeNow == 0 {
+                return nil
+            }
+            state = .tracking
+            table.clear()
+            resetSessionMetrics()
+            sessionStartTime = ts
+        }
+
+        if filtered.isTypingSuppressed {
+            typingSuppressedSession = true
+        }
+
+        // Sync active touches into fixed table
+        table.clearSeenFlags()
+        var newlyAddedID: Int32 = -1
+        var newlyAddedCount = 0
+        var newlyAddedX: Float = 0
+        var newlyAddedY: Float = 0
+
+        for i in 0..<frame.touches.count {
+            let pt = frame.touches[i]
+            guard pt.phase.isActive else { continue }
+            if let idx = table.index(ofIdentifier: pt.identifier) {
+                var slot = table[idx]
+                slot.currentX = pt.x
+                slot.currentY = pt.y
+                let dist = hypotf(pt.x - slot.startX, pt.y - slot.startY)
+                if dist > slot.maxDisplacement {
+                    slot.maxDisplacement = dist
+                }
+                if dist > maxSessionDisplacement {
+                    maxSessionDisplacement = dist
+                }
+                slot.seenThisFrame = true
+                table[idx] = slot
+            } else if let freeIdx = table.firstFreeIndex() {
+                table[freeIdx] = TrackedFinger(
+                    identifier: pt.identifier,
+                    startX: pt.x,
+                    startY: pt.y,
+                    currentX: pt.x,
+                    currentY: pt.y,
+                    startTime: ts,
+                    maxDisplacement: 0,
+                    active: true,
+                    seenThisFrame: true
+                )
+                newlyAddedID = pt.identifier
+                newlyAddedX = pt.x
+                newlyAddedY = pt.y
+                newlyAddedCount += 1
+            }
+        }
+
+        // Detect lifted fingers (for TipTap detection before pruning)
+        var liftedTipTap = false
+        for i in 0..<FixedFingerTable.capacity where table[i].active && !table[i].seenThisFrame {
+            if table[i].identifier == tipTapTapID {
+                liftedTipTap = true
+            }
+            table[i].active = false
+        }
+
+        // Compute current centroid & spread of active fingers
+        var sumX: Float = 0
+        var sumY: Float = 0
+        var activeCount = 0
+        for i in 0..<FixedFingerTable.capacity where table[i].active {
+            sumX += table[i].currentX
+            sumY += table[i].currentY
+            activeCount += 1
+        }
+        let centroidX = activeCount > 0 ? sumX / Float(activeCount) : peakCentroidX
+        let centroidY = activeCount > 0 ? sumY / Float(activeCount) : peakCentroidY
+
+        var spreadSum: Float = 0
+        if activeCount >= 2 {
+            for i in 0..<FixedFingerTable.capacity where table[i].active {
+                spreadSum += hypotf(table[i].currentX - centroidX, table[i].currentY - centroidY)
+            }
+        }
+        let spread = activeCount >= 2 ? spreadSum / Float(activeCount) : 0
+
+        // 1. Check TipTap completion (tapping finger lifted while 1 or 2 resting fingers remain down)
+        if liftedTipTap && activeCount >= 1 && !didPhysicalClick && !typingSuppressedSession {
+            let tapDuration = ts - tipTapTapStartTime
+            let validRestingCount: Bool = (deviceKind == .trackpad)
+                ? (restingCandidateCount == 1 || restingCandidateCount == 2)
+                : (restingCandidateCount == 1)
+
+            if validRestingCount &&
+                activeCount == restingCandidateCount &&
+                tapDuration >= 0.01 &&
+                tapDuration <= settings.tipTapMaxDuration &&
+                tipTapMaxMove <= settings.tapMaxMovement * 1.6 {
+                let side: TipTapSide = tipTapTapStartX < tipTapRestingAvgX ? .left : .right
+                let trigger: GestureTrigger = (deviceKind == .trackpad)
+                    ? .trackpadTipTap(restingFingers: restingCandidateCount, side: side)
+                    : .magicMouseTipTap(side: side)
+                enterCooldown(now: ts, duration: settings.cooldownDuration, waitingForLift: true)
+                return RecognitionMatch(primary: trigger, recognitionTimestamp: ts)
+            }
+            clearTipTap()
+        }
+
+        // Update active TipTap candidate movement or detect TipTap onset
+        if tipTapTapID != -1 {
+            if let idx = table.index(ofIdentifier: tipTapTapID) {
+                let move = hypotf(table[idx].currentX - tipTapTapStartX, table[idx].currentY - tipTapTapStartY)
+                if move > tipTapMaxMove { tipTapMaxMove = move }
+                if (ts - tipTapTapStartTime) > settings.tipTapMaxDuration || move > settings.tapMaxMovement * 1.6 {
+                    clearTipTap()
+                }
+            }
+        } else if newlyAddedCount == 1 {
+            // Check if 1 or 2 other fingers have been steadily resting before this new finger landed
+            var steadyCount = 0
+            var steadySumX: Float = 0
+            for i in 0..<FixedFingerTable.capacity where table[i].active && table[i].identifier != newlyAddedID {
+                let held = ts - table[i].startTime
+                if held >= 0.045 && table[i].maxDisplacement <= settings.tapMaxMovement * 1.3 {
+                    steadyCount += 1
+                    steadySumX += table[i].currentX
+                }
+            }
+            let maxAllowedResting = deviceKind == .trackpad ? 2 : 1
+            if steadyCount >= 1 && steadyCount <= maxAllowedResting && activeCount == steadyCount + 1 {
+                restingCandidateCount = steadyCount
+                tipTapTapID = newlyAddedID
+                tipTapTapStartX = newlyAddedX
+                tipTapTapStartY = newlyAddedY
+                tipTapTapStartTime = ts
+                tipTapMaxMove = 0
+                tipTapRestingAvgX = steadySumX / Float(steadyCount)
+            }
+        }
+
+        // 2. All fingers lifted -> evaluate Tap / Corner Tap / Middle Tap
+        if activeCount == 0 {
+            let duration = ts - sessionStartTime
+            let result = evaluateTapOnLift(
+                duration: duration,
+                timestamp: ts,
+                settings: settings
+            )
+            if result != nil {
+                enterCooldown(now: ts, duration: settings.cooldownDuration * 0.65, waitingForLift: false)
+            } else {
+                state = .idle
+                table.clear()
+                resetSessionMetrics()
+            }
+            return result
+        }
+
+        // Update peak finger metrics
+        if activeCount > peakFingers {
+            peakFingers = activeCount
+            peakCentroidX = centroidX
+            peakCentroidY = centroidY
+        } else if activeCount == peakFingers {
+            peakCentroidX = centroidX
+            peakCentroidY = centroidY
+        }
+
+        // Update steady-finger baseline when count changes
+        if activeCount != baselineFingerCount {
+            baselineFingerCount = activeCount
+            baselineStartTime = ts
+            baselineCentroidX = centroidX
+            baselineCentroidY = centroidY
+            baselineSpread = spread
+            return nil
+        }
+
+        // 3. Evaluate Pinch / Spread (Trackpad, 2..5 fingers; 3 free, 2/4/5 unlocked only if macOS setting disabled)
+        if deviceKind == .trackpad && activeCount >= 2 && activeCount <= 5 && baselineSpread >= 0.04 {
+            let deltaSpread = spread - baselineSpread
+            let scaleRatio = deltaSpread / baselineSpread
+            let centroidMove = hypotf(centroidX - baselineCentroidX, centroidY - baselineCentroidY)
+
+            if abs(scaleRatio) >= settings.pinchMinScaleDelta &&
+                centroidMove < abs(deltaSpread) * 1.8 {
+                let dir: PinchDirection = scaleRatio < 0 ? .in : .out
+                enterCooldown(now: ts, duration: settings.cooldownDuration, waitingForLift: true)
+                return RecognitionMatch(
+                    primary: .trackpadPinch(fingers: activeCount, direction: dir),
+                    recognitionTimestamp: ts
+                )
+            }
+        }
+
+        // 4. Evaluate Swipe (Trackpad 3..5 fingers; Magic Mouse 2 fingers)
+        let swipeEligible: Bool = (deviceKind == .trackpad && activeCount >= 3 && activeCount <= 5) ||
+                                  (deviceKind == .magicMouse && activeCount == 2)
+        if swipeEligible {
+            let dx = centroidX - baselineCentroidX
+            let dy = centroidY - baselineCentroidY
+            let absX = abs(dx)
+            let absY = abs(dy)
+
+            var detectedDir: SwipeDirection?
+            if absX >= settings.swipeMinDistance && absX >= absY * settings.swipeDirectionRatio {
+                detectedDir = dx > 0 ? .right : .left
+            } else if absY >= settings.swipeMinDistance && absY >= absX * settings.swipeDirectionRatio {
+                detectedDir = dy > 0 ? .up : .down
+            }
+
+            if let dir = detectedDir {
+                let trigger: GestureTrigger = (deviceKind == .trackpad)
+                    ? .trackpadSwipe(fingers: activeCount, direction: dir)
+                    : .magicMouseSwipe(direction: dir)
+                enterCooldown(now: ts, duration: settings.cooldownDuration, waitingForLift: true)
+                return RecognitionMatch(primary: trigger, recognitionTimestamp: ts)
+            }
+        }
+
+        // 5. Evaluate Touch & Hold (Trackpad 3 or 4 fingers only — 2 fingers reserved for scroll)
+        if deviceKind == .trackpad &&
+            (activeCount == 3 || activeCount == 4) &&
+            !didPhysicalClick &&
+            !typingSuppressedSession {
+            let heldDuration = ts - baselineStartTime
+            let centroidDrift = hypotf(centroidX - baselineCentroidX, centroidY - baselineCentroidY)
+            if heldDuration >= settings.holdMinDuration &&
+                maxSessionDisplacement <= settings.tapMaxMovement &&
+                centroidDrift <= settings.tapMaxMovement {
+                enterCooldown(now: ts, duration: settings.cooldownDuration, waitingForLift: true)
+                return RecognitionMatch(
+                    primary: .trackpadHold(fingers: activeCount),
+                    recognitionTimestamp: ts
+                )
+            }
+        }
+
+        return nil
+    }
+
+    private func evaluateTapOnLift(
+        duration: Double,
+        timestamp: Double,
+        settings: SensitivitySettings
+    ) -> RecognitionMatch? {
+        guard !didPhysicalClick,
+              !typingSuppressedSession,
+              duration >= 0.008,
+              duration <= settings.tapMaxDuration,
+              maxSessionDisplacement <= settings.tapMaxMovement else {
+            return nil
+        }
+
+        switch deviceKind {
+        case .trackpad:
+            if peakFingers == 1 {
+                if let corner = CornerRegion.detect(
+                    x: peakCentroidX,
+                    y: peakCentroidY,
+                    cornerSize: settings.cornerSize
+                ) {
+                    return RecognitionMatch(
+                        primary: .trackpadCornerTap(corner: corner, fingers: 1),
+                        recognitionTimestamp: timestamp
+                    )
+                }
+                return nil
+            }
+            if peakFingers == 3 {
+                if let corner = CornerRegion.detect(
+                    x: peakCentroidX,
+                    y: peakCentroidY,
+                    cornerSize: settings.cornerSize
+                ) {
+                    return RecognitionMatch(
+                        primary: .trackpadCornerTap(corner: corner, fingers: 3),
+                        fallback: .trackpadTap(fingers: 3),
+                        recognitionTimestamp: timestamp
+                    )
+                }
+                return RecognitionMatch(
+                    primary: .trackpadTap(fingers: 3),
+                    recognitionTimestamp: timestamp
+                )
+            }
+            if peakFingers == 4 || peakFingers == 5 {
+                return RecognitionMatch(
+                    primary: .trackpadTap(fingers: peakFingers),
+                    recognitionTimestamp: timestamp
+                )
+            }
+            return nil
+
+        case .magicMouse:
+            if peakFingers == 1 {
+                let inMiddleStrip = peakCentroidX >= 0.30 && peakCentroidX <= 0.70 &&
+                                    peakCentroidY >= 0.25 && peakCentroidY <= 0.78
+                if inMiddleStrip {
+                    return RecognitionMatch(
+                        primary: .magicMouseMiddleTap,
+                        fallback: .magicMouseTap(fingers: 1),
+                        recognitionTimestamp: timestamp
+                    )
+                }
+                return RecognitionMatch(
+                    primary: .magicMouseTap(fingers: 1),
+                    recognitionTimestamp: timestamp
+                )
+            }
+            if peakFingers == 2 || peakFingers == 3 {
+                return RecognitionMatch(
+                    primary: .magicMouseTap(fingers: peakFingers),
+                    recognitionTimestamp: timestamp
+                )
+            }
+            return nil
+        }
+    }
+
+    private mutating func enterCooldown(now: Double, duration: Double, waitingForLift: Bool) {
+        state = .cooldown(until: now + duration, waitingForLift: waitingForLift)
+        clearTipTap()
+    }
+}

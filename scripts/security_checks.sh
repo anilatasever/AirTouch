@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+APP_BUNDLE="$ROOT_DIR/build/AirTouch.app"
+BIN_PATH="$APP_BUNDLE/Contents/MacOS/AirTouch"
+
+FAILURES=0
+
+pass() { echo "[PASS] $1"; }
+fail() { echo "[FAIL] $1" >&2; FAILURES=$((FAILURES + 1)); }
+
+echo "=== AirTouch Security & Hardening Verification ==="
+
+if [[ ! -f "$BIN_PATH" ]]; then
+    fail "Release bundle binary missing ($BIN_PATH). Run ./scripts/bundle.sh first."
+    exit 1
+fi
+
+# 1. Zero network frameworks linked
+LINKED="$(otool -L "$BIN_PATH")"
+if echo "$LINKED" | grep -qiE "CFNetwork|Network\.framework|libnetwork"; then
+    fail "Unexpected network framework linked in binary!"
+    echo "$LINKED" | grep -iE "CFNetwork|Network\.framework|libnetwork"
+else
+    pass "Zero network frameworks linked (otool -L)"
+fi
+
+# 2. Zero forbidden shell / code execution symbols in undefined imports
+SYMS="$(nm -u "$BIN_PATH")"
+if echo "$SYMS" | grep -qE "(^| )_(system|popen|execl|execv|execvp|posix_spawn)$"; then
+    fail "Forbidden raw process/shell C symbol imported!"
+    echo "$SYMS" | grep -E "(^| )_(system|popen|execl|execv|execvp|posix_spawn)$"
+else
+    pass "No forbidden C shell symbols (_system/_popen/_exec*) imported"
+fi
+
+# 3. Zero forbidden strings (/bin/sh, /bin/zsh, /bin/bash, NSAppleScript, URLSession) in our source code
+if grep -rnE "((^|[^A-Za-z0-9_])/bin/(sh|zsh|bash)\b|NSAppleScript|URLSession|NWConnection|CFStreamCreatePair|dlopen\([^k])" "$ROOT_DIR/Sources" >/dev/null 2>&1; then
+    fail "Forbidden shell/network/AppleScript/dynamic-dlopen pattern found in Sources/"
+    grep -rnE "((^|[^A-Za-z0-9_])/bin/(sh|zsh|bash)\b|NSAppleScript|URLSession|NWConnection|CFStreamCreatePair|dlopen\([^k])" "$ROOT_DIR/Sources"
+else
+    pass "No forbidden shell, AppleScript, or network APIs in Sources/"
+fi
+
+# 4. Verify Process() only launches /usr/bin/shortcuts with "--"
+PROC_LINES="$(grep -rn "Process()" "$ROOT_DIR/Sources" || true)"
+PROC_COUNT="$(echo "$PROC_LINES" | sed '/^$/d' | wc -l | tr -d ' ')"
+if [[ "$PROC_COUNT" -le 1 ]]; then
+    if [[ "$PROC_COUNT" -eq 0 ]] || grep -rn '"/usr/bin/shortcuts"' "$ROOT_DIR/Sources" >/dev/null 2>&1; then
+        if [[ "$PROC_COUNT" -eq 0 ]] || grep -rn '"run", "--"' "$ROOT_DIR/Sources" >/dev/null 2>&1; then
+            pass "Process() strictly restricted to /usr/bin/shortcuts with '--' separator ($PROC_COUNT site)"
+        else
+            fail "Process() invocation missing '--' option separator!"
+        fi
+    else
+        fail "Process() does not use fixed /usr/bin/shortcuts path!"
+    fi
+else
+    fail "Unexpected number of Process() sites ($PROC_COUNT)"
+    echo "$PROC_LINES"
+fi
+
+# 5. Verify single unsafe C bridge boundary
+UNSAFE_SWIFT="$(grep -rnE "dlopen|dlsym|UnsafeMutablePointer|UnsafeRawPointer" "$ROOT_DIR/Sources/AirTouchCore" "$ROOT_DIR/Sources/AirTouchApp" 2>/dev/null || true)"
+if [[ -n "$UNSAFE_SWIFT" ]]; then
+    fail "Raw pointer/dlopen found outside CMultitouchBridge/AirTouchSystem!"
+    echo "$UNSAFE_SWIFT"
+else
+    pass "No dlopen/dlsym/raw pointers in AirTouchCore or AirTouchApp"
+fi
+
+# 6. Verify code signature, Hardened Runtime, and empty entitlements
+if codesign --verify --deep --strict "$APP_BUNDLE" >/dev/null 2>&1; then
+    pass "codesign --verify --deep --strict passed"
+else
+    fail "codesign verification failed"
+fi
+
+SIGN_INFO="$(codesign -dvvv --entitlements - "$APP_BUNDLE" 2>&1 || true)"
+if echo "$SIGN_INFO" | grep -qE "flags=0x[0-9a-f]+\([^)]*runtime[^)]*\)"; then
+    pass "Hardened Runtime flag enabled"
+else
+    fail "Hardened Runtime flag missing in signature"
+fi
+
+if echo "$SIGN_INFO" | grep -q "^\[Dict\]$" && ! echo "$SIGN_INFO" | grep -q "\[Key\]"; then
+    pass "Entitlements are strictly empty"
+else
+    fail "Unexpected non-empty entitlements in signature"
+fi
+
+# 7. Verify Info.plist has no URL schemes, no AppleScript dictionary, LSUIElement=true
+if grep -q "CFBundleURLTypes" "$APP_BUNDLE/Contents/Info.plist" || grep -q "NSAppleScriptEnabled" "$APP_BUNDLE/Contents/Info.plist"; then
+    fail "Unexpected external entry point (URL scheme or AppleScript) in Info.plist"
+else
+    pass "Info.plist has no URL scheme or AppleScript entry points"
+fi
+
+# 8. If config exists, verify 0600 permissions
+CONFIG_PATH="$HOME/Library/Application Support/AirTouch/config.json"
+if [[ -f "$CONFIG_PATH" ]]; then
+    PERMS="$(stat -f '%Lp' "$CONFIG_PATH")"
+    if [[ "$PERMS" == "600" ]]; then
+        pass "config.json permissions are strictly 0600"
+    else
+        fail "config.json permissions are $PERMS (expected 600)"
+    fi
+else
+    pass "config.json not yet created (will be enforced to 0600 on save)"
+fi
+
+# 9. If AirTouch is currently running, check lsof -i is empty
+PIDS="$(pgrep -x AirTouch || true)"
+if [[ -n "$PIDS" ]]; then
+    for PID in $PIDS; do
+        NET_OPEN="$(lsof -nP -i -a -p "$PID" 2>/dev/null || true)"
+        if [[ -n "$NET_OPEN" ]]; then
+            fail "Running AirTouch (PID $PID) has open network sockets!"
+            echo "$NET_OPEN"
+        else
+            pass "Running AirTouch (PID $PID) has zero network sockets (lsof -i)"
+        fi
+    done
+else
+    pass "AirTouch not currently running (run lsof -i check during manual test)"
+fi
+
+echo "=================================================="
+if [[ "$FAILURES" -eq 0 ]]; then
+    echo "ALL SECURITY CHECKS PASSED."
+    exit 0
+else
+    echo "$FAILURES SECURITY CHECK(S) FAILED." >&2
+    exit 1
+fi

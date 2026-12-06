@@ -1,0 +1,258 @@
+import Foundation
+
+public struct Rect2D: Sendable, Equatable, Codable {
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+
+    public init(x: Double, y: Double, width: Double, height: Double) {
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+    }
+
+    public var centerX: Double { x + width / 2.0 }
+    public var centerY: Double { y + height / 2.0 }
+    public var maxX: Double { x + width }
+    public var maxY: Double { y + height }
+
+    public func containsPoint(x px: Double, y py: Double) -> Bool {
+        px >= x && px <= maxX && py >= y && py <= maxY
+    }
+
+    public func intersectionArea(with other: Rect2D) -> Double {
+        let ix = max(0.0, min(maxX, other.maxX) - max(x, other.x))
+        let iy = max(0.0, min(maxY, other.maxY) - max(y, other.y))
+        return ix * iy
+    }
+}
+
+public struct ScreenDescriptor: Sendable, Equatable {
+    public var id: UInt32
+    /// Full display frame in AppKit coordinates (bottom-left origin of primary screen).
+    public var fullFrameAppKit: Rect2D
+    /// Usable visible frame excluding menu bar and Dock (AppKit coordinates).
+    public var visibleFrameAppKit: Rect2D
+    public var isPrimary: Bool
+
+    public init(
+        id: UInt32,
+        fullFrameAppKit: Rect2D,
+        visibleFrameAppKit: Rect2D,
+        isPrimary: Bool
+    ) {
+        self.id = id
+        self.fullFrameAppKit = fullFrameAppKit
+        self.visibleFrameAppKit = visibleFrameAppKit
+        self.isPrimary = isPrimary
+    }
+}
+
+/// Pure multi-monitor AppKit <-> Accessibility (Quartz top-left) coordinate math and snapping layouts.
+public enum WindowGeometry {
+    /// Primary screen height in AppKit coordinates defines the Y-flip baseline for ALL monitors in macOS.
+    public static func primaryHeight(in screens: [ScreenDescriptor]) -> Double {
+        if let primary = screens.first(where: { $0.isPrimary }) {
+            return primary.fullFrameAppKit.height
+        }
+        return screens.first?.fullFrameAppKit.height ?? 0
+    }
+
+    /// Converts an AppKit rect (bottom-left origin) to Accessibility/Quartz rect (top-left origin).
+    public static func appKitToAX(_ rect: Rect2D, primaryScreenHeight: Double) -> Rect2D {
+        Rect2D(
+            x: rect.x,
+            y: primaryScreenHeight - (rect.y + rect.height),
+            width: rect.width,
+            height: rect.height
+        )
+    }
+
+    /// Converts an Accessibility/Quartz rect (top-left origin) to AppKit rect (bottom-left origin).
+    public static func axToAppKit(_ rect: Rect2D, primaryScreenHeight: Double) -> Rect2D {
+        Rect2D(
+            x: rect.x,
+            y: primaryScreenHeight - (rect.y + rect.height),
+            width: rect.width,
+            height: rect.height
+        )
+    }
+
+    /// Finds the screen containing the largest portion of `windowAXRect`.
+    public static func screenIndex(
+        for windowAXRect: Rect2D,
+        in screens: [ScreenDescriptor]
+    ) -> Int? {
+        guard !screens.isEmpty else { return nil }
+        let pHeight = primaryHeight(in: screens)
+
+        var bestIndex = 0
+        var bestArea = -1.0
+        for (idx, screen) in screens.enumerated() {
+            let screenAX = appKitToAX(screen.fullFrameAppKit, primaryScreenHeight: pHeight)
+            let area = windowAXRect.intersectionArea(with: screenAX)
+            if area > bestArea {
+                bestArea = area
+                bestIndex = idx
+            }
+        }
+        if bestArea <= 0 {
+            for (idx, screen) in screens.enumerated() {
+                let screenAX = appKitToAX(screen.fullFrameAppKit, primaryScreenHeight: pHeight)
+                if screenAX.containsPoint(x: windowAXRect.centerX, y: windowAXRect.centerY) {
+                    return idx
+                }
+            }
+        }
+        return bestIndex
+    }
+
+    /// Computes the target Accessibility rect for a snap/display window action.
+    /// Returns `nil` for non-geometric actions (`.minimize`, `.close`, `.toggleFullScreen`, `.undo`).
+    public static func targetAXRect(
+        for action: WindowAction,
+        currentWindowAXRect: Rect2D,
+        screens: [ScreenDescriptor],
+        gap: Double = 0.0
+    ) -> Rect2D? {
+        guard let currentIdx = screenIndex(for: currentWindowAXRect, in: screens) else {
+            return nil
+        }
+        let pHeight = primaryHeight(in: screens)
+        let clampedGap = max(0.0, min(gap, 40.0))
+
+        func visibleAX(for idx: Int) -> Rect2D {
+            appKitToAX(screens[idx].visibleFrameAppKit, primaryScreenHeight: pHeight)
+        }
+
+        let vis = visibleAX(for: currentIdx)
+        let innerX = vis.x + clampedGap
+        let innerY = vis.y + clampedGap
+        let innerW = max(100.0, vis.width - clampedGap * 2.0)
+        let innerH = max(100.0, vis.height - clampedGap * 2.0)
+        let halfW = (innerW - clampedGap) / 2.0
+        let halfH = (innerH - clampedGap) / 2.0
+        let thirdW = (innerW - clampedGap * 2.0) / 3.0
+
+        switch action {
+        case .leftHalf:
+            return Rect2D(x: innerX, y: innerY, width: halfW, height: innerH)
+        case .rightHalf:
+            return Rect2D(x: innerX + halfW + clampedGap, y: innerY, width: halfW, height: innerH)
+        case .topHalf:
+            return Rect2D(x: innerX, y: innerY, width: innerW, height: halfH)
+        case .bottomHalf:
+            return Rect2D(x: innerX, y: innerY + halfH + clampedGap, width: innerW, height: halfH)
+
+        case .topLeftQuarter:
+            return Rect2D(x: innerX, y: innerY, width: halfW, height: halfH)
+        case .topRightQuarter:
+            return Rect2D(x: innerX + halfW + clampedGap, y: innerY, width: halfW, height: halfH)
+        case .bottomLeftQuarter:
+            return Rect2D(x: innerX, y: innerY + halfH + clampedGap, width: halfW, height: halfH)
+        case .bottomRightQuarter:
+            return Rect2D(x: innerX + halfW + clampedGap, y: innerY + halfH + clampedGap, width: halfW, height: halfH)
+
+        case .leftThird:
+            return Rect2D(x: innerX, y: innerY, width: thirdW, height: innerH)
+        case .centerThird:
+            return Rect2D(x: innerX + thirdW + clampedGap, y: innerY, width: thirdW, height: innerH)
+        case .rightThird:
+            return Rect2D(x: innerX + (thirdW + clampedGap) * 2.0, y: innerY, width: thirdW, height: innerH)
+        case .leftTwoThirds:
+            return Rect2D(x: innerX, y: innerY, width: thirdW * 2.0 + clampedGap, height: innerH)
+        case .rightTwoThirds:
+            return Rect2D(x: innerX + thirdW + clampedGap, y: innerY, width: thirdW * 2.0 + clampedGap, height: innerH)
+
+        case .maximize:
+            return Rect2D(x: innerX, y: innerY, width: innerW, height: innerH)
+
+        case .almostMaximize:
+            let w = innerW * 0.90
+            let h = innerH * 0.90
+            return Rect2D(
+                x: innerX + (innerW - w) / 2.0,
+                y: innerY + (innerH - h) / 2.0,
+                width: w,
+                height: h
+            )
+
+        case .center:
+            let w = min(currentWindowAXRect.width, innerW)
+            let h = min(currentWindowAXRect.height, innerH)
+            return Rect2D(
+                x: innerX + (innerW - w) / 2.0,
+                y: innerY + (innerH - h) / 2.0,
+                width: w,
+                height: h
+            )
+
+        case .nextDisplay, .previousDisplay:
+            guard screens.count > 1 else { return nil }
+            let delta = (action == .nextDisplay) ? 1 : -1
+            let nextIdx = (currentIdx + delta + screens.count) % screens.count
+            let dst = visibleAX(for: nextIdx)
+            let dstInnerX = dst.x + clampedGap
+            let dstInnerY = dst.y + clampedGap
+            let dstInnerW = max(100.0, dst.width - clampedGap * 2.0)
+            let dstInnerH = max(100.0, dst.height - clampedGap * 2.0)
+
+            // Preserve proportional position & clamp size into destination display
+            let relX = vis.width > 0 ? (currentWindowAXRect.x - vis.x) / vis.width : 0
+            let relY = vis.height > 0 ? (currentWindowAXRect.y - vis.y) / vis.height : 0
+            let newW = min(currentWindowAXRect.width, dstInnerW)
+            let newH = min(currentWindowAXRect.height, dstInnerH)
+            let rawX = dstInnerX + relX * dstInnerW
+            let rawY = dstInnerY + relY * dstInnerH
+            let clampedX = min(max(rawX, dstInnerX), dstInnerX + dstInnerW - newW)
+            let clampedY = min(max(rawY, dstInnerY), dstInnerY + dstInnerH - newH)
+            return Rect2D(x: clampedX, y: clampedY, width: newW, height: newH)
+
+        case .minimize, .close, .toggleFullScreen, .undo:
+            return nil
+        }
+    }
+}
+
+/// Bounded 20-step Undo Stack storing prior window rects keyed by window identity.
+public struct WindowUndoStack: Sendable {
+    public static let maxEntriesPerWindow = 20
+    private var storage: [String: [Rect2D]] = [:]
+
+    public init() {}
+
+    public mutating func push(_ rect: Rect2D, forKey key: String) {
+        var stack = storage[key] ?? []
+        if stack.last == rect {
+            return
+        }
+        stack.append(rect)
+        if stack.count > Self.maxEntriesPerWindow {
+            stack.removeFirst(stack.count - Self.maxEntriesPerWindow)
+        }
+        storage[key] = stack
+    }
+
+    public mutating func pop(forKey key: String) -> Rect2D? {
+        guard var stack = storage[key], !stack.isEmpty else {
+            return nil
+        }
+        let popped = stack.removeLast()
+        if stack.isEmpty {
+            storage.removeValue(forKey: key)
+        } else {
+            storage[key] = stack
+        }
+        return popped
+    }
+
+    public func count(forKey key: String) -> Int {
+        storage[key]?.count ?? 0
+    }
+
+    public mutating func clear() {
+        storage.removeAll()
+    }
+}

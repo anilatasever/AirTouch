@@ -1,0 +1,86 @@
+import AirTouchSystem
+import AppKit
+import SwiftUI
+
+@MainActor
+final class AirTouchAppDelegate: NSObject, NSApplicationDelegate {
+    let appState = AppState()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        appState.start()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        appState.stop()
+    }
+}
+
+@main
+struct AirTouchApp: App {
+    @NSApplicationDelegateAdaptor(AirTouchAppDelegate.self) private var delegate
+
+    var body: some Scene {
+        MenuBarExtra {
+            let state = delegate.appState
+
+            Text("\(L10n.tr("app.name")) — \(state.statusHeadline)")
+                .font(.headline)
+
+            if let last = state.lastTrigger {
+                Text(L10n.format("menu.lastTrigger", last.ruleName, last.latencyMilliseconds))
+                    .font(.caption)
+            }
+
+            Divider()
+
+            if state.pauseMode.isPaused {
+                Button(L10n.tr("menu.resume")) {
+                    state.setPauseMode(.active)
+                }
+            } else {
+                Menu(L10n.tr("menu.pause")) {
+                    Button(L10n.tr("menu.pause15m")) {
+                        state.setPauseMode(.pausedUntil(Date().addingTimeInterval(15 * 60)))
+                    }
+                    Button(L10n.tr("menu.pause1h")) {
+                        state.setPauseMode(.pausedUntil(Date().addingTimeInterval(60 * 60)))
+                    }
+                    Button(L10n.tr("menu.pauseIndefinite")) {
+                        state.setPauseMode(.pausedIndefinitely)
+                    }
+                }
+            }
+
+            Divider()
+
+            Button(L10n.tr("menu.settings")) {
+                state.openSettings(tab: .gestures)
+            }
+            .keyboardShortcut(",", modifiers: .command)
+
+            Button(L10n.tr("menu.visualizer")) {
+                state.openSettings(tab: .visualizer)
+            }
+
+            Button(L10n.tr("menu.reloadDevices")) {
+                state.reloadAll()
+            }
+
+            if !state.accessibilityGranted {
+                Button(L10n.tr("tab.permissions")) {
+                    state.openSettings(tab: .permissions)
+                }
+            }
+
+            Divider()
+
+            Button(L10n.tr("menu.quit")) {
+                NSApp.terminate(nil)
+            }
+            .keyboardShortcut("q", modifiers: .command)
+        } label: {
+            Image(systemName: delegate.appState.menuBarIconName)
+        }
+    }
+}

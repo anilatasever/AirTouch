@@ -1,0 +1,142 @@
+import AirTouchCore
+import Foundation
+import Testing
+
+@Suite("Config & Security Validation Tests")
+struct ConfigSecurityTests {
+    @Test("Default config round-trips cleanly and uses zero conflicting gestures on M1 Air defaults")
+    func defaultConfigRoundTrip() throws {
+        let config = AirTouchConfig.defaultConfig()
+        let data = try ConfigStore.encode(config)
+        let decoded = try ConfigStore.decodeStrict(from: data)
+        #expect(decoded == config)
+
+        let m1Prefs = SystemTrackpadPreferences(
+            tapToClick: true,
+            twoFingerRightClick: true,
+            twoFingerDoubleTap: true,
+            threeFingerDrag: true,
+            threeFingerHorizSwipe: false,
+            threeFingerVertSwipe: false,
+            threeFingerTap: false,
+            fourFingerHorizSwipe: true,
+            fourFingerVertSwipe: true,
+            fourFingerPinch: true,
+            fiveFingerPinch: true,
+            twoFingerPinch: true,
+            magicMouseHorizSwipe: true,
+            magicMouseDoubleTap: true
+        )
+        for rule in config.rules where rule.isEnabled {
+            let conflict = ConflictDetector.evaluate(trigger: rule.trigger, preferences: m1Prefs)
+            #expect(conflict.severity == .none, "Enabled default rule \(rule.name) conflicted!")
+        }
+    }
+
+    @Test("Rejects files over 1 MB")
+    func rejectsOversizedJSON() {
+        let big = Data(repeating: 0x20, count: AirTouchConfig.maxFileBytes + 1)
+        #expect(throws: ConfigError.fileTooLarge(AirTouchConfig.maxFileBytes + 1)) {
+            _ = try ConfigStore.decodeStrict(from: big)
+        }
+    }
+
+    @Test("Rejects unknown top-level JSON keys and invalid schema version")
+    func rejectsUnknownKeysAndSchema() throws {
+        let base = try ConfigStore.encode(AirTouchConfig.defaultConfig())
+        var obj = try #require(JSONSerialization.jsonObject(with: base) as? [String: Any])
+        obj["injectedEvilField"] = true
+        let badKeysData = try JSONSerialization.data(withJSONObject: obj)
+        #expect(throws: ConfigError.unknownTopLevelKeys(["injectedEvilField"])) {
+            _ = try ConfigStore.decodeStrict(from: badKeysData)
+        }
+
+        obj.removeValue(forKey: "injectedEvilField")
+        obj["schemaVersion"] = 99
+        let badSchemaData = try JSONSerialization.data(withJSONObject: obj)
+        #expect(throws: ConfigError.unsupportedSchemaVersion(99)) {
+            _ = try ConfigStore.decodeStrict(from: badSchemaData)
+        }
+    }
+
+    @Test("URL validation strictly allows only http/https with valid host")
+    func urlValidation() {
+        #expect(Action.validatedURL(from: "https://apple.com/mac") != nil)
+        #expect(Action.validatedURL(from: "http://localhost:8080") != nil)
+        #expect(Action.validatedURL(from: "file:///etc/passwd") == nil)
+        #expect(Action.validatedURL(from: "javascript:alert(1)") == nil)
+        #expect(Action.validatedURL(from: "data:text/html,<script>1</script>") == nil)
+        #expect(Action.validatedURL(from: "ssh://root@127.0.0.1") == nil)
+        #expect(Action.validatedURL(from: "https://") == nil)
+        #expect(Action.validatedURL(from: "https://example.com/\nnewline") == nil)
+    }
+
+    @Test("Shortcut name validation blocks CLI flag and control-char injection")
+    func shortcutNameValidation() {
+        #expect(Action.validatedShortcutName("Odak Modu") == "Odak Modu")
+        #expect(Action.validatedShortcutName("--input-path") == nil)
+        #expect(Action.validatedShortcutName("-o") == nil)
+        #expect(Action.validatedShortcutName(" -i /etc/passwd") == nil)
+        #expect(Action.validatedShortcutName("") == nil)
+        #expect(Action.validatedShortcutName("Bad\0Name") == nil)
+        #expect(Action.validatedShortcutName("Bad\nName") == nil)
+        #expect(Action.validatedShortcutName(String(repeating: "a", count: 201)) == nil)
+    }
+
+    @Test("Imported configs automatically lock Shortcuts rules until explicit user confirmation")
+    func importLocksShortcutRules() throws {
+        let cfg = AirTouchConfig(rules: [
+            GestureRule(
+                name: "Safe Tap",
+                trigger: .trackpadTap(fingers: 3),
+                action: .mouseClick(.middle),
+                isEnabled: true
+            ),
+            GestureRule(
+                name: "Imported Shortcut",
+                trigger: .trackpadTap(fingers: 4),
+                action: .runShortcut(name: "Daily Backup"),
+                isEnabled: true
+            )
+        ])
+        let exported = try ConfigStore.encode(cfg)
+        let imported = try ConfigStore.importData(exported)
+
+        #expect(imported.rules[0].isEnabled == true)
+        #expect(imported.rules[0].requiresManualConfirmation == false)
+        #expect(imported.rules[1].isEnabled == false)
+        #expect(imported.rules[1].requiresManualConfirmation == true)
+    }
+
+    @Test("ConfigStore.save enforces 0600 permissions atomically")
+    func saveEnforces0600Permissions() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AirTouchTest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let fileURL = tmpDir.appendingPathComponent("config.json")
+        let config = AirTouchConfig.defaultConfig()
+        try ConfigStore.save(config, to: fileURL)
+
+        let attrs = try FileManager.default.attributesOfItem(atPath: fileURL.path)
+        let posix = try #require(attrs[.posixPermissions] as? Int)
+        #expect(posix == 0o600)
+
+        let loaded = try ConfigStore.load(from: fileURL)
+        #expect(loaded == config)
+    }
+
+    @Test("Rejects invalid trigger finger counts during decode")
+    func rejectsInvalidTriggerCounts() throws {
+        let invalid = AirTouchConfig(rules: [
+            GestureRule(
+                name: "Illegal 2F Trackpad Tap",
+                trigger: .trackpadTap(fingers: 2),
+                action: .mouseClick(.middle)
+            )
+        ])
+        #expect(throws: ConfigError.invalidRule(index: 0)) {
+            _ = try ConfigStore.encode(invalid)
+        }
+    }
+}

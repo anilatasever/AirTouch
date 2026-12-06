@@ -1,0 +1,310 @@
+import AirTouchCore
+import Foundation
+import Testing
+
+@Suite("GestureEngine Tests")
+struct GestureEngineTests {
+    private func makeFrame(
+        device: DeviceKind = .trackpad,
+        t: Double,
+        fingers: [(id: Int32, x: Float, y: Float, phase: TouchPhase)]
+    ) -> FilteredTouchFrame {
+        let pts = fingers.map {
+            TouchPoint(identifier: $0.id, phase: $0.phase, x: $0.x, y: $0.y, majorAxis: 7.0, minorAxis: 6.0)
+        }
+        let frame = TouchFrame(deviceKind: device, timestamp: t, points: pts)
+        return FilteredTouchFrame(frame: frame, rejectedPalmCount: 0, isTypingSuppressed: false)
+    }
+
+    @Test("Trackpad 3, 4, and 5 finger taps recognize on lift")
+    func multiFingerTaps() {
+        for fingerCount in 3...5 {
+            var engine = GestureEngine()
+            let touches = (0..<fingerCount).map { idx in
+                (Int32(idx + 1), Float(0.30 + Double(idx) * 0.10), Float(0.50), TouchPhase.makeTouch)
+            }
+            let steady = touches.map { ($0.0, $0.1 + 0.005, $0.2, TouchPhase.touching) }
+
+            #expect(engine.process(makeFrame(t: 1.00, fingers: touches)) == nil)
+            #expect(engine.process(makeFrame(t: 1.06, fingers: steady)) == nil)
+            let match = engine.process(makeFrame(t: 1.12, fingers: []))
+            #expect(match?.primary == .trackpadTap(fingers: fingerCount))
+        }
+    }
+
+    @Test("Trackpad 2-finger tap is never emitted (conflicts with macOS right-click)")
+    func twoFingerTapNotEmitted() {
+        var engine = GestureEngine()
+        let down: [(Int32, Float, Float, TouchPhase)] = [
+            (1, 0.45, 0.50, .makeTouch),
+            (2, 0.55, 0.50, .makeTouch)
+        ]
+        #expect(engine.process(makeFrame(t: 1.00, fingers: down)) == nil)
+        #expect(engine.process(makeFrame(t: 1.10, fingers: [])) == nil)
+    }
+
+    @Test("Trackpad 1-finger and 3-finger corner taps with fallback")
+    func cornerTaps() {
+        var engine = GestureEngine()
+        // 1-finger top-right corner tap
+        #expect(engine.process(makeFrame(t: 1.00, fingers: [(1, 0.92, 0.92, .makeTouch)])) == nil)
+        let m1 = engine.process(makeFrame(t: 1.09, fingers: []))
+        #expect(m1?.primary == .trackpadCornerTap(corner: .topRight, fingers: 1))
+        #expect(m1?.fallback == nil)
+
+        // 3-finger bottom-left corner tap exposes corner primary + 3-finger tap fallback
+        var engine3 = GestureEngine()
+        let down3: [(Int32, Float, Float, TouchPhase)] = [
+            (1, 0.08, 0.08, .makeTouch),
+            (2, 0.11, 0.09, .makeTouch),
+            (3, 0.14, 0.10, .makeTouch)
+        ]
+        #expect(engine3.process(makeFrame(t: 2.00, fingers: down3)) == nil)
+        let m3 = engine3.process(makeFrame(t: 2.09, fingers: []))
+        #expect(m3?.primary == .trackpadCornerTap(corner: .bottomLeft, fingers: 3))
+        #expect(m3?.fallback == .trackpadTap(fingers: 3))
+    }
+
+    @Test("Trackpad TipTap left and right (1 resting finger) without false tap on lift")
+    func tipTapOneResting() {
+        var engine = GestureEngine()
+        // Resting finger lands and stays still
+        #expect(engine.process(makeFrame(t: 1.00, fingers: [(1, 0.50, 0.50, .makeTouch)])) == nil)
+        #expect(engine.process(makeFrame(t: 1.08, fingers: [(1, 0.50, 0.50, .touching)])) == nil)
+        // Right finger taps down
+        #expect(engine.process(makeFrame(t: 1.10, fingers: [
+            (1, 0.50, 0.50, .touching),
+            (2, 0.68, 0.52, .makeTouch)
+        ])) == nil)
+        // Right finger lifts while resting finger stays down -> TipTap Right
+        let match = engine.process(makeFrame(t: 1.18, fingers: [(1, 0.50, 0.50, .touching)]))
+        #expect(match?.primary == .trackpadTipTap(restingFingers: 1, side: .right))
+        // Lifting resting finger afterward must NOT fire a tap
+        #expect(engine.process(makeFrame(t: 1.25, fingers: [])) == nil)
+
+        // TipTap Left after cooldown
+        #expect(engine.process(makeFrame(t: 2.00, fingers: [(3, 0.55, 0.50, .makeTouch)])) == nil)
+        #expect(engine.process(makeFrame(t: 2.08, fingers: [(3, 0.55, 0.50, .touching)])) == nil)
+        #expect(engine.process(makeFrame(t: 2.10, fingers: [
+            (3, 0.55, 0.50, .touching),
+            (4, 0.35, 0.50, .makeTouch)
+        ])) == nil)
+        let leftMatch = engine.process(makeFrame(t: 2.17, fingers: [(3, 0.55, 0.50, .touching)]))
+        #expect(leftMatch?.primary == .trackpadTipTap(restingFingers: 1, side: .left))
+    }
+
+    @Test("Trackpad 3-finger pinch in and spread out")
+    func threeFingerPinchAndSpread() {
+        var engine = GestureEngine()
+        let wide: [(Int32, Float, Float, TouchPhase)] = [
+            (1, 0.30, 0.50, .makeTouch),
+            (2, 0.50, 0.70, .makeTouch),
+            (3, 0.70, 0.50, .makeTouch)
+        ]
+        let narrow: [(Int32, Float, Float, TouchPhase)] = [
+            (1, 0.43, 0.50, .touching),
+            (2, 0.50, 0.56, .touching),
+            (3, 0.57, 0.50, .touching)
+        ]
+        #expect(engine.process(makeFrame(t: 1.00, fingers: wide)) == nil)
+        let pinchIn = engine.process(makeFrame(t: 1.08, fingers: narrow))
+        #expect(pinchIn?.primary == .trackpadPinch(fingers: 3, direction: .in))
+
+        var engineOut = GestureEngine()
+        let startNarrow: [(Int32, Float, Float, TouchPhase)] = [
+            (1, 0.44, 0.50, .makeTouch),
+            (2, 0.50, 0.56, .makeTouch),
+            (3, 0.56, 0.50, .makeTouch)
+        ]
+        let endWide: [(Int32, Float, Float, TouchPhase)] = [
+            (1, 0.28, 0.50, .touching),
+            (2, 0.50, 0.72, .touching),
+            (3, 0.72, 0.50, .touching)
+        ]
+        #expect(engineOut.process(makeFrame(t: 2.00, fingers: startNarrow)) == nil)
+        let spreadOut = engineOut.process(makeFrame(t: 2.08, fingers: endWide))
+        #expect(spreadOut?.primary == .trackpadPinch(fingers: 3, direction: .out))
+    }
+
+    @Test("Trackpad 3 and 4 finger hold works; 2-finger hold never triggers")
+    func touchAndHold() {
+        var engine = GestureEngine()
+        let three: [(Int32, Float, Float, TouchPhase)] = [
+            (1, 0.35, 0.50, .makeTouch),
+            (2, 0.50, 0.50, .makeTouch),
+            (3, 0.65, 0.50, .makeTouch)
+        ]
+        #expect(engine.process(makeFrame(t: 1.00, fingers: three)) == nil)
+        #expect(engine.process(makeFrame(t: 1.30, fingers: three.map { ($0.0, $0.1, $0.2, .touching) })) == nil)
+        let holdMatch = engine.process(makeFrame(t: 1.50, fingers: three.map { ($0.0, $0.1, $0.2, .touching) }))
+        #expect(holdMatch?.primary == .trackpadHold(fingers: 3))
+
+        // 2-finger hold must never fire
+        var engine2 = GestureEngine()
+        let two: [(Int32, Float, Float, TouchPhase)] = [
+            (1, 0.40, 0.50, .makeTouch),
+            (2, 0.60, 0.50, .makeTouch)
+        ]
+        #expect(engine2.process(makeFrame(t: 1.00, fingers: two)) == nil)
+        #expect(engine2.process(makeFrame(t: 2.00, fingers: two.map { ($0.0, $0.1, $0.2, .touching) })) == nil)
+    }
+
+    @Test("Trackpad 5-finger swipe recognizes all 4 directions and rejects diagonal noise")
+    func fiveFingerSwipeAndHysteresis() {
+        var engine = GestureEngine()
+        let start: [(Int32, Float, Float, TouchPhase)] = (0..<5).map {
+            (Int32($0 + 1), Float(0.25 + Double($0) * 0.08), Float(0.50), .makeTouch)
+        }
+        #expect(engine.process(makeFrame(t: 1.00, fingers: start)) == nil)
+        // Diagonal move (dx == dy) must NOT trigger due to direction ratio hysteresis
+        let diagonal = start.map { ($0.0, $0.1 + 0.15, $0.2 + 0.14, TouchPhase.touching) }
+        #expect(engine.process(makeFrame(t: 1.06, fingers: diagonal)) == nil)
+
+        // Clean rightward move triggers .right
+        var engineRight = GestureEngine()
+        #expect(engineRight.process(makeFrame(t: 2.00, fingers: start)) == nil)
+        let movedRight = start.map { ($0.0, $0.1 + 0.18, $0.2 + 0.02, TouchPhase.touching) }
+        let match = engineRight.process(makeFrame(t: 2.06, fingers: movedRight))
+        #expect(match?.primary == .trackpadSwipe(fingers: 5, direction: .right))
+    }
+
+    @Test("Magic Mouse middle tap and 2-finger vertical swipe")
+    func magicMouseGestures() {
+        var engine = GestureEngine()
+        #expect(engine.process(makeFrame(device: .magicMouse, t: 1.00, fingers: [(1, 0.50, 0.55, .makeTouch)])) == nil)
+        let mid = engine.process(makeFrame(device: .magicMouse, t: 1.08, fingers: []))
+        #expect(mid?.primary == .magicMouseMiddleTap)
+        #expect(mid?.fallback == .magicMouseTap(fingers: 1))
+
+        var swipeEngine = GestureEngine()
+        let start: [(Int32, Float, Float, TouchPhase)] = [
+            (1, 0.35, 0.40, .makeTouch),
+            (2, 0.65, 0.40, .makeTouch)
+        ]
+        let up: [(Int32, Float, Float, TouchPhase)] = [
+            (1, 0.35, 0.62, .touching),
+            (2, 0.65, 0.62, .touching)
+        ]
+        #expect(swipeEngine.process(makeFrame(device: .magicMouse, t: 2.00, fingers: start)) == nil)
+        let swipeMatch = swipeEngine.process(makeFrame(device: .magicMouse, t: 2.08, fingers: up))
+        #expect(swipeMatch?.primary == .magicMouseSwipe(direction: .up))
+    }
+
+    @Test("Physical click suppresses tap on subsequent finger lift")
+    func physicalClickSuppressesTap() {
+        var engine = GestureEngine()
+        let three: [(Int32, Float, Float, TouchPhase)] = [
+            (1, 0.35, 0.50, .makeTouch),
+            (2, 0.50, 0.50, .makeTouch),
+            (3, 0.65, 0.50, .makeTouch)
+        ]
+        #expect(engine.process(makeFrame(t: 1.00, fingers: three)) == nil)
+        engine.notifyPhysicalClick(deviceKind: .trackpad)
+        #expect(engine.process(makeFrame(t: 1.08, fingers: [])) == nil)
+    }
+
+    @Test("RuleMatcher blocks locked macOS conflicting gestures and honors per-app overrides")
+    func ruleMatcherLockingAndPerApp() {
+        let lockedPrefs = SystemTrackpadPreferences(
+            tapToClick: true,
+            twoFingerRightClick: true,
+            twoFingerDoubleTap: true,
+            threeFingerDrag: true,
+            threeFingerHorizSwipe: false,
+            threeFingerVertSwipe: false,
+            threeFingerTap: false,
+            fourFingerHorizSwipe: true,
+            fourFingerVertSwipe: true,
+            fourFingerPinch: true,
+            fiveFingerPinch: true,
+            twoFingerPinch: true,
+            magicMouseHorizSwipe: true,
+            magicMouseDoubleTap: true
+        )
+
+        let globalTap = GestureRule(
+            name: "Global 3F",
+            trigger: .trackpadTap(fingers: 3),
+            action: .mouseClick(.middle)
+        )
+        let safariTap = GestureRule(
+            name: "Safari 3F",
+            trigger: .trackpadTap(fingers: 3),
+            action: .browser(.closeTab),
+            appBundleID: "com.apple.Safari"
+        )
+        let locked3FSwipe = GestureRule(
+            name: "3F Swipe Left",
+            trigger: .trackpadSwipe(fingers: 3, direction: .left),
+            action: .browser(.previousTab)
+        )
+        let lockedMMHoriz = GestureRule(
+            name: "MM Swipe Left",
+            trigger: .magicMouseSwipe(direction: .left),
+            action: .browser(.back)
+        )
+
+        let matcher = RuleMatcher(
+            rules: [globalTap, safariTap, locked3FSwipe, lockedMMHoriz],
+            excludedAppBundleIDs: ["com.example.Game"],
+            pauseInFullScreen: true
+        )
+
+        // Locked gestures must NEVER fire when macOS uses them
+        #expect(matcher.match(
+            trigger: .trackpadSwipe(fingers: 3, direction: .left),
+            frontmostBundleID: "com.apple.Safari",
+            isFullScreen: false,
+            isPaused: false,
+            systemPreferences: lockedPrefs
+        ) == nil)
+        #expect(matcher.match(
+            trigger: .magicMouseSwipe(direction: .left),
+            frontmostBundleID: "com.apple.Safari",
+            isFullScreen: false,
+            isPaused: false,
+            systemPreferences: lockedPrefs
+        ) == nil)
+
+        // Auto-unlocks when macOS setting is turned off
+        #expect(matcher.match(
+            trigger: .trackpadSwipe(fingers: 3, direction: .left),
+            frontmostBundleID: "com.apple.Safari",
+            isFullScreen: false,
+            isPaused: false,
+            systemPreferences: .allFree
+        )?.id == locked3FSwipe.id)
+
+        // Per-app beats global
+        #expect(matcher.match(
+            trigger: .trackpadTap(fingers: 3),
+            frontmostBundleID: "com.apple.Safari",
+            isFullScreen: false,
+            isPaused: false,
+            systemPreferences: lockedPrefs
+        )?.id == safariTap.id)
+        #expect(matcher.match(
+            trigger: .trackpadTap(fingers: 3),
+            frontmostBundleID: "com.apple.finder",
+            isFullScreen: false,
+            isPaused: false,
+            systemPreferences: lockedPrefs
+        )?.id == globalTap.id)
+
+        // Excluded app and fullscreen pause both block execution
+        #expect(matcher.match(
+            trigger: .trackpadTap(fingers: 3),
+            frontmostBundleID: "com.example.Game",
+            isFullScreen: false,
+            isPaused: false,
+            systemPreferences: lockedPrefs
+        ) == nil)
+        #expect(matcher.match(
+            trigger: .trackpadTap(fingers: 3),
+            frontmostBundleID: "com.apple.Safari",
+            isFullScreen: true,
+            isPaused: false,
+            systemPreferences: lockedPrefs
+        ) == nil)
+    }
+}
