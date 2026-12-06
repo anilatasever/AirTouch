@@ -83,8 +83,13 @@ final class AppState {
     }
 
     func saveConfig(_ updated: AirTouchConfig) {
-        config = updated
-        session.updateConfig(updated, persist: true)
+        do {
+            try updated.validate()
+            config = updated
+            session.updateConfig(updated, persist: true)
+        } catch {
+            importAlertMessage = "\(error)"
+        }
     }
 
     func resetDefaults() {
@@ -116,10 +121,9 @@ final class AppState {
         panel.nameFieldStringValue = "AirTouch-Profile.json"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            let data = try ConfigStore.encode(config)
-            try data.write(to: url, options: .atomic)
+            try ConfigStore.exportFile(config, to: url)
         } catch {
-            importAlertMessage = error.localizedDescription
+            importAlertMessage = "\(error)"
         }
     }
 
@@ -129,8 +133,7 @@ final class AppState {
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            let data = try Data(contentsOf: url)
-            let imported = try ConfigStore.importData(data)
+            let imported = try ConfigStore.importFile(from: url)
             let hasLockedShortcuts = imported.rules.contains { $0.requiresManualConfirmation }
             saveConfig(imported)
             if hasLockedShortcuts {

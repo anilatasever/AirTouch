@@ -21,17 +21,16 @@ public final class AXWindowManager {
         case .close:
             var btnRef: CFTypeRef?
             guard AXUIElementCopyAttributeValue(winElem, "AXCloseButton" as CFString, &btnRef) == .success,
-                  let btnObj = btnRef else {
+                  let btnElem = Self.asAXUIElement(btnRef) else {
                 return false
             }
-            let btnElem = unsafeDowncast(btnObj as AnyObject, to: AXUIElement.self)
             return AXUIElementPerformAction(btnElem, "AXPress" as CFString) == .success
 
         case .toggleFullScreen:
             var fsRef: CFTypeRef?
             let currentFS: Bool
             if AXUIElementCopyAttributeValue(winElem, "AXFullScreen" as CFString, &fsRef) == .success,
-               let b = fsRef as? Bool {
+               let b = Self.asBool(fsRef) {
                 currentFS = b
             } else {
                 currentFS = false
@@ -67,37 +66,49 @@ public final class AXWindowManager {
         undoStack.clear()
     }
 
-    // MARK: - Private AX Helpers
+    // MARK: - Private Type-Safe CF/AX Helpers
+
+    private static func asAXUIElement(_ ref: CFTypeRef?) -> AXUIElement? {
+        guard let ref, CFGetTypeID(ref) == AXUIElementGetTypeID() else {
+            return nil
+        }
+        return unsafeDowncast(ref as AnyObject, to: AXUIElement.self)
+    }
+
+    private static func asAXValue(_ ref: CFTypeRef?) -> AXValue? {
+        guard let ref, CFGetTypeID(ref) == AXValueGetTypeID() else {
+            return nil
+        }
+        return unsafeDowncast(ref as AnyObject, to: AXValue.self)
+    }
+
+    private static func asBool(_ ref: CFTypeRef?) -> Bool? {
+        guard let ref, CFGetTypeID(ref) == CFBooleanGetTypeID() else {
+            return nil
+        }
+        let cfBool = unsafeDowncast(ref as AnyObject, to: CFBoolean.self)
+        return CFBooleanGetValue(cfBool)
+    }
 
     private func focusedWindow() -> (AXUIElement, AXUIElement, String)? {
         let systemWide = AXUIElementCreateSystemWide()
         var appRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(systemWide, "AXFocusedApplication" as CFString, &appRef) == .success,
-              let appObj = appRef else {
+              let appElem = Self.asAXUIElement(appRef) else {
             return nil
         }
-        let appElem = unsafeDowncast(appObj as AnyObject, to: AXUIElement.self)
 
         var pid: pid_t = 0
         AXUIElementGetPid(appElem, &pid)
 
         var winRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(appElem, "AXFocusedWindow" as CFString, &winRef) == .success,
-              let winObj = winRef else {
+              let winElem = Self.asAXUIElement(winRef) else {
             return nil
         }
-        let winElem = unsafeDowncast(winObj as AnyObject, to: AXUIElement.self)
 
-        // Build stable per-window key for Undo Stack
-        var titleRef: CFTypeRef?
-        let title: String
-        if AXUIElementCopyAttributeValue(winElem, "AXTitle" as CFString, &titleRef) == .success,
-           let s = titleRef as? String {
-            title = s
-        } else {
-            title = "default"
-        }
-        let key = "\(pid):\(title)"
+        // Key by PID + CFHash(winElem) — stable across browser tab changes and retains ZERO private window titles in RAM
+        let key = "\(pid):\(CFHash(winElem))"
         return (appElem, winElem, key)
     }
 
@@ -106,13 +117,11 @@ public final class AXWindowManager {
         var sizeRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(window, "AXPosition" as CFString, &posRef) == .success,
               AXUIElementCopyAttributeValue(window, "AXSize" as CFString, &sizeRef) == .success,
-              let posObj = posRef,
-              let sizeObj = sizeRef else {
+              let posVal = Self.asAXValue(posRef),
+              let sizeVal = Self.asAXValue(sizeRef) else {
             return nil
         }
 
-        let posVal = unsafeDowncast(posObj as AnyObject, to: AXValue.self)
-        let sizeVal = unsafeDowncast(sizeObj as AnyObject, to: AXValue.self)
         var point = CGPoint.zero
         var size = CGSize.zero
         guard AXValueGetValue(posVal, .cgPoint, &point),
@@ -133,7 +142,7 @@ public final class AXWindowManager {
         var enhancedRef: CFTypeRef?
         var hadEnhancedUI = false
         if AXUIElementCopyAttributeValue(appElement, "AXEnhancedUserInterface" as CFString, &enhancedRef) == .success,
-           let flag = enhancedRef as? Bool, flag {
+           let flag = Self.asBool(enhancedRef), flag {
             hadEnhancedUI = true
             AXUIElementSetAttributeValue(appElement, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse)
         }

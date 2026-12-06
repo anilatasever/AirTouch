@@ -27,9 +27,12 @@ public struct GestureRule: Codable, Sendable, Equatable, Identifiable {
         self.requiresManualConfirmation = requiresManualConfirmation
     }
 
+    public static func validatedName(_ raw: String) -> String? {
+        Action.validatedDisplayLabel(raw, maxLength: 120)
+    }
+
     public var isValid: Bool {
-        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedName.isEmpty, trimmedName.count <= 120 else { return false }
+        guard Self.validatedName(name) != nil else { return false }
         guard trigger.isValid, action.isValid else { return false }
         if let bid = appBundleID {
             guard Action.validatedBundleID(bid) != nil else { return false }

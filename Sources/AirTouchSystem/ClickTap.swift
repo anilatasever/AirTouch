@@ -193,6 +193,7 @@ public final class ClickTapManager: @unchecked Sendable {
 
         switch type {
         case .leftMouseDown:
+            at_bridge_record_physical_click()
             let snap = at_bridge_get_atomic_snapshot()
             let deviceKind = DeviceKind.classify(
                 isBuiltIn: snap.lastIsBuiltIn,
@@ -221,6 +222,7 @@ public final class ClickTapManager: @unchecked Sendable {
             return Unmanaged.passUnretained(event)
 
         case .rightMouseDown:
+            at_bridge_record_physical_click()
             let snap = at_bridge_get_atomic_snapshot()
             let deviceKind = DeviceKind.classify(
                 isBuiltIn: snap.lastIsBuiltIn,

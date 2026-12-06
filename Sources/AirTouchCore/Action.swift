@@ -93,12 +93,17 @@ public enum Action: Codable, Sendable, Equatable, Hashable {
     case runShortcut(name: String)
 
     /// Validates an HTTP/HTTPS URL strictly. Rejects file:, javascript:, data:, custom schemes,
-    /// control characters, and embedded user/password credentials (phishing/confusion protection).
+    /// control characters, backslashes (RFC3986 vs WHATWG parser differential), invalid ports,
+    /// and embedded user/password credentials (phishing/confusion protection).
     public static func validatedURL(from raw: String) -> URL? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 2048 else { return nil }
         for scalar in trimmed.unicodeScalars {
-            if scalar.value < 0x21 || scalar.value == 0x7F {
+            let v = scalar.value
+            if v < 0x21 || v == 0x7F || v == 0x5C || v == 0xFEFF ||
+               (v >= 0x200E && v <= 0x200F) ||
+               (v >= 0x202A && v <= 0x202E) ||
+               (v >= 0x2066 && v <= 0x2069) {
                 return nil
             }
         }
@@ -108,19 +113,24 @@ public enum Action: Codable, Sendable, Equatable, Hashable {
               components.user == nil,
               components.password == nil,
               let host = components.host,
-              !host.isEmpty,
-              let url = components.url else {
+              !host.isEmpty else {
+            return nil
+        }
+        if let port = components.port, !(1...65535).contains(port) {
+            return nil
+        }
+        guard let url = components.url,
+              url.scheme?.lowercased() == scheme,
+              url.host?.lowercased() == host.lowercased() else {
             return nil
         }
         return url
     }
 
-    /// Validates a Shortcuts.app shortcut name against CLI flag injection, control chars,
-    /// and Unicode BiDi/format spoofing characters.
-    public static func validatedShortcutName(_ raw: String) -> String? {
+    /// Validates user-visible labels (rule names, shortcut names) against control chars and Unicode BiDi spoofing.
+    public static func validatedDisplayLabel(_ raw: String, maxLength: Int) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.count <= 200 else { return nil }
-        guard !trimmed.hasPrefix("-") else { return nil }
+        guard !trimmed.isEmpty, trimmed.count <= maxLength else { return nil }
         for scalar in trimmed.unicodeScalars {
             let v = scalar.value
             if v < 0x20 || v == 0x7F || v == 0xFEFF ||
@@ -131,6 +141,16 @@ public enum Action: Codable, Sendable, Equatable, Hashable {
             }
         }
         return trimmed
+    }
+
+    /// Validates a Shortcuts.app shortcut name against CLI flag injection, control chars,
+    /// and Unicode BiDi/format spoofing characters.
+    public static func validatedShortcutName(_ raw: String) -> String? {
+        guard let clean = validatedDisplayLabel(raw, maxLength: 200),
+              !clean.hasPrefix("-") else {
+            return nil
+        }
+        return clean
     }
 
     /// Validates a macOS reverse-DNS bundle identifier.

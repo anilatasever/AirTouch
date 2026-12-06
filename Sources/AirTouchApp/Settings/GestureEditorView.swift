@@ -102,7 +102,9 @@ struct GestureEditorView: View {
     private var canSave: Bool {
         let trimmedScope = model.scopeBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         let validScope = trimmedScope.isEmpty || Action.validatedBundleID(trimmedScope) != nil
-        return model.trigger.isValid && model.builtAction.isValid && validScope
+        let trimmedName = model.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let validName = trimmedName.isEmpty || GestureRule.validatedName(trimmedName) != nil
+        return validName && model.trigger.isValid && model.builtAction.isValid && validScope
     }
 
     var body: some View {
@@ -153,9 +155,8 @@ struct GestureEditorView: View {
                 Button(L10n.tr("common.cancel")) { dismiss() }
                 Button(L10n.tr("common.save")) {
                     let trimmedScope = model.scopeBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let finalName = model.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        ? "\(L10n.label(for: model.trigger)) → \(L10n.label(for: model.builtAction))"
-                        : model.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let autoName = String("\(L10n.label(for: model.trigger)) → \(L10n.label(for: model.builtAction))".prefix(120))
+                    let finalName = GestureRule.validatedName(model.name) ?? autoName
 
                     let rule = GestureRule(
                         id: existingRule?.id ?? UUID(),

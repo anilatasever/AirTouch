@@ -93,15 +93,16 @@ else
     pass "No dlopen/dlsym/raw pointers in AirTouchCore or AirTouchApp"
 fi
 
-# 9. Clang Static Analyzer + pedantic warnings on CMultitouchBridge.c
+# 9. Clang Static Analyzer + pedantic warnings on CMultitouchBridge.c (using mktemp, never predictable /tmp)
 SDK_PATH="$(xcrun --show-sdk-path)"
+CSA_TMP="$(mktemp -t airtouch_csa.XXXXXX)"
 ANALYZE_OUT="$(clang --analyze -Xanalyzer -analyzer-output=text \
     -Wall -Wextra -Wconversion -Wshadow -Wformat=2 -Wstrict-prototypes -Wundef \
     -isysroot "$SDK_PATH" \
     -I"$ROOT_DIR/Sources/CMultitouchBridge/include" \
     "$ROOT_DIR/Sources/CMultitouchBridge/CMultitouchBridge.c" \
-    -o /tmp/airtouch_csa.plist 2>&1 || true)"
-rm -f /tmp/airtouch_csa.plist
+    -o "$CSA_TMP" 2>&1 || true)"
+rm -f "$CSA_TMP"
 if [[ -n "$ANALYZE_OUT" ]]; then
     fail "Clang Static Analyzer reported findings on CMultitouchBridge.c:"
     echo "$ANALYZE_OUT"

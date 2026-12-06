@@ -42,8 +42,12 @@ public enum PauseMode: Sendable, Equatable {
 
     public var isPaused: Bool {
         switch self {
-        case .active: return false
-        case .pausedIndefinitely, .pausedUntil: return true
+        case .active:
+            return false
+        case .pausedIndefinitely:
+            return true
+        case .pausedUntil(let date):
+            return Date() < date
         }
     }
 }
@@ -60,6 +64,7 @@ public final class MultitouchSession: @unchecked Sendable {
     private let configQueue = DispatchQueue(label: "com.local.airtouch.config", qos: .utility)
 
     private let frontmostMonitor = FrontmostAppMonitor()
+    private let lifecycleLock = NSLock()
     private var deviceMonitor: DeviceMonitor?
     private var clickTap: ClickTapManager?
     private let actionExecutorBox: OSAllocatedUnfairLock<ActionExecutor?> = OSAllocatedUnfairLock(initialState: nil)
@@ -170,32 +175,52 @@ public final class MultitouchSession: @unchecked Sendable {
                 self?.notifyStateChange()
             }
         )
-        self.clickTap = tap
-        tap.start()
 
         let monitor = DeviceMonitor(
             onWillSleep: { [weak self] in
+                guard let self else { return }
                 at_bridge_stop()
-                self?.clickTap?.stop()
+                self.lifecycleLock.lock()
+                let currentTap = self.clickTap
+                self.lifecycleLock.unlock()
+                currentTap?.stop()
             },
             onReloadNeeded: { [weak self] in
                 guard let self else { return }
+                self.reconcileExpiredPauseIfNeeded()
                 let st = at_bridge_reload()
                 self.handleBridgeStatus(st)
                 self.refreshAttachedDevices()
                 self.refreshSystemPreferences()
-                self.clickTap?.start()
+                self.lifecycleLock.lock()
+                let currentTap = self.clickTap
+                self.lifecycleLock.unlock()
+                currentTap?.start()
             }
         )
+        lifecycleLock.lock()
+        let oldTap = self.clickTap
+        let oldMonitor = self.deviceMonitor
+        self.clickTap = tap
         self.deviceMonitor = monitor
+        lifecycleLock.unlock()
+
+        oldMonitor?.stop()
+        oldTap?.stop()
+        tap.start()
         monitor.start()
     }
 
     public func stop() {
-        deviceMonitor?.stop()
+        lifecycleLock.lock()
+        let mon = deviceMonitor
+        let tap = clickTap
         deviceMonitor = nil
-        clickTap?.stop()
         clickTap = nil
+        lifecycleLock.unlock()
+
+        mon?.stop()
+        tap?.stop()
         at_bridge_stop()
         frontmostMonitor.stop()
         pauseWorkLock.lock()
@@ -211,12 +236,28 @@ public final class MultitouchSession: @unchecked Sendable {
     }
 
     public func reloadDevicesAndPermissions() {
+        reconcileExpiredPauseIfNeeded()
         refreshSystemPreferences()
         let st = at_bridge_reload()
         handleBridgeStatus(st)
         refreshAttachedDevices()
-        clickTap?.start()
+        lifecycleLock.lock()
+        let currentTap = clickTap
+        lifecycleLock.unlock()
+        currentTap?.start()
         notifyStateChange()
+    }
+
+    private func reconcileExpiredPauseIfNeeded() {
+        let expired = shared.withLock { st -> Bool in
+            if case .pausedUntil(let until) = st.pauseMode, Date() >= until {
+                return true
+            }
+            return false
+        }
+        if expired {
+            setPauseMode(.active)
+        }
     }
 
     public func refreshSystemPreferences() {
@@ -330,6 +371,11 @@ public final class MultitouchSession: @unchecked Sendable {
     private func processOnEngineQueue(_ raw: ATRawFrame) {
         let frame = TouchFrame(rawFrame: raw)
 
+        // Synchronous lock-free check against ClickTap timestamp so rapid click+lift never races across queues
+        if at_bridge_seconds_since_last_click() < 0.16 {
+            gestureEngine.notifyPhysicalClick(deviceKind: frame.deviceKind)
+        }
+
         // Read seconds since last keyboard press WITHOUT tapping keyboard or requesting Input Monitoring
         let secondsSinceKeyDown = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
         let filtered = palmFilter.filter(frame: frame, secondsSinceLastKeyDown: secondsSinceKeyDown)
@@ -371,11 +417,12 @@ public final class MultitouchSession: @unchecked Sendable {
             ? FrontmostAppMonitor.isFrontmostAppFullScreen(pid: appSnap.processID)
             : false
 
+        let currentPaused = shared.withLock { $0.pauseMode.isPaused }
         guard let matchedRule = ruleMatcher.match(
             recognition: recognition,
             frontmostBundleID: appSnap.bundleID,
             isFullScreen: isFS,
-            isPaused: isPausedFlag,
+            isPaused: isPausedFlag && currentPaused,
             systemPreferences: systemPreferences
         ) else {
             return

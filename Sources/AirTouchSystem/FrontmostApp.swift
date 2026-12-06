@@ -79,17 +79,21 @@ public final class FrontmostAppMonitor: @unchecked Sendable {
     public static func isFrontmostAppFullScreen(pid: pid_t) -> Bool {
         guard pid > 0 else { return false }
 
-        // 1. Fast path via Accessibility AXFullScreen attribute
+        // 1. Fast path via Accessibility AXFullScreen attribute (with strict CFGetTypeID verification)
         if AXIsProcessTrusted() {
             let appElem = AXUIElementCreateApplication(pid)
             var focusedWindowRef: CFTypeRef?
             let err = AXUIElementCopyAttributeValue(appElem, "AXFocusedWindow" as CFString, &focusedWindowRef)
-            if err == .success, let windowObj = focusedWindowRef {
+            if err == .success,
+               let windowObj = focusedWindowRef,
+               CFGetTypeID(windowObj) == AXUIElementGetTypeID() {
                 let winElem = unsafeDowncast(windowObj as AnyObject, to: AXUIElement.self)
                 var fsRef: CFTypeRef?
                 if AXUIElementCopyAttributeValue(winElem, "AXFullScreen" as CFString, &fsRef) == .success,
-                   let isFS = fsRef as? Bool {
-                    return isFS
+                   let fsObj = fsRef,
+                   CFGetTypeID(fsObj) == CFBooleanGetTypeID() {
+                    let cfBool = unsafeDowncast(fsObj as AnyObject, to: CFBoolean.self)
+                    return CFBooleanGetValue(cfBool)
                 }
             }
         }

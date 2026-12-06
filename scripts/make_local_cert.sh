@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 
 CERT_NAME="AirTouch Local Signing"
 
@@ -15,6 +16,9 @@ fi
 
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
+
+# Generate per-run random ephemeral PKCS#12 password stored in a 0600 file
+openssl rand -hex 32 > "$TMP_DIR/pass.txt"
 
 cat > "$TMP_DIR/cert.cfg" <<EOF
 [ req ]
@@ -42,12 +46,14 @@ openssl pkcs12 -export \
     -inkey "$TMP_DIR/key.pem" \
     -in "$TMP_DIR/cert.pem" \
     -out "$TMP_DIR/identity.p12" \
-    -passout pass:airtouch-temp-import
+    -passout "file:$TMP_DIR/pass.txt"
 
+PASS_VAL="$(cat "$TMP_DIR/pass.txt")"
 security import "$TMP_DIR/identity.p12" \
     -k "$HOME/Library/Keychains/login.keychain-db" \
-    -P "airtouch-temp-import" \
+    -P "$PASS_VAL" \
     -T /usr/bin/codesign
+unset PASS_VAL
 
 security add-trusted-cert -p codeSign \
     -k "$HOME/Library/Keychains/login.keychain-db" \

@@ -151,6 +151,7 @@ private struct DeviceGestureTracker: Sendable {
     var table = FixedFingerTable()
 
     // Session metrics
+    var lastFrameTimestamp: Double = 0
     var sessionStartTime: Double = 0
     var peakFingers: Int = 0
     var maxSessionDisplacement: Float = 0
@@ -182,6 +183,7 @@ private struct DeviceGestureTracker: Sendable {
     mutating func reset() {
         state = .idle
         table.clear()
+        lastFrameTimestamp = 0
         resetSessionMetrics()
     }
 
@@ -219,6 +221,14 @@ private struct DeviceGestureTracker: Sendable {
         let frame = filtered.frame
         let ts = frame.timestamp
         let activeNow = frame.activeCount
+
+        // Reset stale state if hardware timestamps jump backwards or stall >3s across sleep/wake
+        if lastFrameTimestamp > 0 && (ts < lastFrameTimestamp || (ts - lastFrameTimestamp) > 3.0) {
+            state = .idle
+            table.clear()
+            resetSessionMetrics()
+        }
+        lastFrameTimestamp = ts
 
         // Cooldown handling
         if case .cooldown(let until, let waitingForLift) = state {
@@ -333,11 +343,22 @@ private struct DeviceGestureTracker: Sendable {
                 ? (restingCandidateCount == 1 || restingCandidateCount == 2)
                 : (restingCandidateCount == 1)
 
+            // Re-verify resting fingers remained still (prevents mini 2-finger scroll from false-triggering TipTap)
+            var restingStillSteady = true
+            for i in 0..<FixedFingerTable.capacity where table[i].active {
+                if table[i].maxDisplacement > settings.tapMaxMovement * 1.3 {
+                    restingStillSteady = false
+                    break
+                }
+            }
+
             if validRestingCount &&
+                restingStillSteady &&
                 activeCount == restingCandidateCount &&
                 tapDuration >= 0.01 &&
                 tapDuration <= settings.tipTapMaxDuration &&
-                tipTapMaxMove <= settings.tapMaxMovement * 1.6 {
+                tipTapMaxMove <= settings.tapMaxMovement * 1.6 &&
+                abs(tipTapTapStartX - tipTapRestingAvgX) >= 0.04 {
                 let side: TipTapSide = tipTapTapStartX < tipTapRestingAvgX ? .left : .right
                 let trigger: GestureTrigger = (deviceKind == .trackpad)
                     ? .trackpadTipTap(restingFingers: restingCandidateCount, side: side)
@@ -370,13 +391,16 @@ private struct DeviceGestureTracker: Sendable {
             }
             let maxAllowedResting = deviceKind == .trackpad ? 2 : 1
             if steadyCount >= 1 && steadyCount <= maxAllowedResting && activeCount == steadyCount + 1 {
-                restingCandidateCount = steadyCount
-                tipTapTapID = newlyAddedID
-                tipTapTapStartX = newlyAddedX
-                tipTapTapStartY = newlyAddedY
-                tipTapTapStartTime = ts
-                tipTapMaxMove = 0
-                tipTapRestingAvgX = steadySumX / Float(steadyCount)
+                let avgX = steadySumX / Float(steadyCount)
+                if abs(newlyAddedX - avgX) >= 0.04 {
+                    restingCandidateCount = steadyCount
+                    tipTapTapID = newlyAddedID
+                    tipTapTapStartX = newlyAddedX
+                    tipTapTapStartY = newlyAddedY
+                    tipTapTapStartTime = ts
+                    tipTapMaxMove = 0
+                    tipTapRestingAvgX = avgX
+                }
             }
         }
 

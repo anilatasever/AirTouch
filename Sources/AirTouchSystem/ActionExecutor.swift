@@ -87,11 +87,27 @@ public final class ActionExecutor {
         }
         guard allowed else { return false }
 
+        let sanitizedEnv: [String: String] = [
+            "HOME": NSHomeDirectory(),
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+            "USER": NSUserName(),
+            "LANG": "en_US.UTF-8"
+        ]
         let limiter = self.shortcutLimiter
         shortcutsQueue.async {
+            let execURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
+            guard FileManager.default.isExecutableFile(atPath: execURL.path) else {
+                limiter.withLock { st in
+                    st.activeCount = max(0, st.activeCount - 1)
+                }
+                return
+            }
+
             let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
+            process.executableURL = execURL
             process.arguments = ["run", "--", safeName]
+            process.environment = sanitizedEnv
+            process.currentDirectoryURL = URL(fileURLWithPath: "/tmp", isDirectory: true)
             process.standardInput = FileHandle.nullDevice
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice

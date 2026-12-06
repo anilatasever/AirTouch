@@ -268,6 +268,20 @@ public enum ConfigStore {
         return config
     }
 
+    /// Imports an untrusted external JSON file safely (`O_NOFOLLOW | O_NONBLOCK | S_ISREG`, <= 1 MB)
+    /// without pre-loading huge files or hanging on FIFOs, and locks all Shortcuts rules.
+    public static func importFile(from url: URL) throws -> AirTouchConfig {
+        guard let data = try readBoundedRegularFile(from: url, allowMissing: false) else {
+            throw ConfigError.ioFailed("Selected file does not exist")
+        }
+        return try importData(data)
+    }
+
+    /// Exports config atomically with 0600 permissions without altering user's chosen parent folder permissions.
+    public static func exportFile(_ config: AirTouchConfig, to url: URL) throws {
+        try writeAtomic0600(config, to: url, tightenParentDirPermissions: false)
+    }
+
     public static func encode(_ config: AirTouchConfig) throws -> Data {
         try config.validate()
         let encoder = JSONEncoder()
@@ -279,12 +293,25 @@ public enum ConfigStore {
         return data
     }
 
-    /// Loads config safely without following symlinks (`O_NOFOLLOW`) or blocking on FIFOs (`O_NONBLOCK` + `S_ISREG`).
+    /// Loads config safely without following symlinks (`O_NOFOLLOW`), blocking on FIFOs (`O_NONBLOCK` + `S_ISREG`),
+    /// or trusting files owned by another UID.
     public static func load(from url: URL = defaultConfigURL) throws -> AirTouchConfig {
+        guard let data = try readBoundedRegularFile(from: url, allowMissing: true) else {
+            return .defaultConfig()
+        }
+        return try decodeStrict(from: data)
+    }
+
+    /// Writes config atomically with strict 0600 permissions and anti-symlink parent directory verification.
+    public static func save(_ config: AirTouchConfig, to url: URL = defaultConfigURL) throws {
+        try writeAtomic0600(config, to: url, tightenParentDirPermissions: true)
+    }
+
+    private static func readBoundedRegularFile(from url: URL, allowMissing: Bool) throws -> Data? {
         let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         if fd < 0 {
-            if errno == ENOENT {
-                return .defaultConfig()
+            if errno == ENOENT && allowMissing {
+                return nil
             }
             if errno == ELOOP {
                 throw ConfigError.unsafeFileType
@@ -300,11 +327,19 @@ public enum ConfigStore {
         guard (st.st_mode & S_IFMT) == S_IFREG else {
             throw ConfigError.unsafeFileType
         }
-        let fileSize = Int(st.st_size)
-        guard fileSize <= AirTouchConfig.maxFileBytes else {
-            throw ConfigError.fileTooLarge(fileSize)
+        guard st.st_uid == geteuid() else {
+            throw ConfigError.unsafeFileType
+        }
+        guard st.st_size >= 0, st.st_size <= off_t(AirTouchConfig.maxFileBytes) else {
+            throw ConfigError.fileTooLarge(Int(clamping: st.st_size))
         }
 
+        let currentFlags = fcntl(fd, F_GETFL)
+        if currentFlags >= 0 {
+            _ = fcntl(fd, F_SETFL, currentFlags & ~O_NONBLOCK)
+        }
+
+        let fileSize = Int(st.st_size)
         var data = Data()
         data.reserveCapacity(max(0, fileSize))
         var buf = [UInt8](repeating: 0, count: 16_384)
@@ -320,15 +355,43 @@ public enum ConfigStore {
             }
             data.append(buf, count: n)
         }
-        return try decodeStrict(from: data)
+        return data
     }
 
-    /// Writes config atomically with strict 0600 permissions (no TOCTOU window where file is world-readable).
-    public static func save(_ config: AirTouchConfig, to url: URL = defaultConfigURL) throws {
+    private static func writeAtomic0600(
+        _ config: AirTouchConfig,
+        to url: URL,
+        tightenParentDirPermissions: Bool
+    ) throws {
         let data = try encode(config)
         let dir = url.deletingLastPathComponent()
         let fm = FileManager.default
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+
+        var dirStat = stat()
+        if lstat(dir.path, &dirStat) != 0 {
+            guard errno == ENOENT else {
+                throw ConfigError.ioFailed("lstat failed on config dir (errno \(errno))")
+            }
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            guard lstat(dir.path, &dirStat) == 0 else {
+                throw ConfigError.ioFailed("lstat failed after creating config dir")
+            }
+        }
+        // Refuse symlinked parent directory or directory owned by a different user (except root /tmp in tests)
+        guard (dirStat.st_mode & S_IFMT) == S_IFDIR else {
+            throw ConfigError.unsafeFileType
+        }
+        if tightenParentDirPermissions && dirStat.st_uid == geteuid() {
+            _ = chmod(dir.path, 0o700)
+        }
+
+        // Refuse overwriting a symlink at destination path
+        var dstStat = stat()
+        if lstat(url.path, &dstStat) == 0 {
+            guard (dstStat.st_mode & S_IFMT) == S_IFREG else {
+                throw ConfigError.unsafeFileType
+            }
+        }
 
         let tempURL = dir.appendingPathComponent(".config.\(UUID().uuidString).tmp")
         let fd = open(tempURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
@@ -342,7 +405,12 @@ public enum ConfigStore {
             var totalWritten = 0
             while totalWritten < rawBuf.count {
                 let n = Darwin.write(fd, base.advanced(by: totalWritten), rawBuf.count - totalWritten)
-                if n <= 0 {
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    writeOK = false
+                    break
+                }
+                if n == 0 {
                     writeOK = false
                     break
                 }

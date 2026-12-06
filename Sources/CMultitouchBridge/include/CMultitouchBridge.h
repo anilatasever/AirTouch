@@ -105,6 +105,12 @@ int32_t at_bridge_copy_devices(ATDeviceInfo * _Nullable outDevices, int32_t maxC
 /// Lock-free atomic snapshot of active finger counts for ClickTap.
 ATAtomicTouchSnapshot at_bridge_get_atomic_snapshot(void);
 
+/// Records a physical mouse click timestamp atomically (called synchronously from ClickTap).
+void at_bridge_record_physical_click(void);
+
+/// Returns elapsed seconds since the last recorded physical click (or a large positive value if none).
+double at_bridge_seconds_since_last_click(void);
+
 /// Pure validation & conversion helper exposed for boundary/fuzz testing (ASan/UBSan).
 /// Validates raw C MTTouch-shaped buffer without requiring hardware.
 /// Returns true if the frame passed sanity validation.

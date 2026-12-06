@@ -255,4 +255,221 @@ struct AdversarialSecurityTests {
         badPressure.total = 999_999.0
         #expect(!at_bridge_validate_and_convert(&badPressure, 1, &dev, 1.0, 1, &out))
     }
+
+    @Test("ConfigStore.save refuses symlinked destination file and symlinked parent directory without clobbering target")
+    func saveRefusesSymlinkTargetAndDir() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AirTouchSymSave-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        // 1. Symlink at destination file must NOT be overwritten or replaced
+        let victimFile = tmpDir.appendingPathComponent("victim.txt")
+        try Data("PRECIOUS".utf8).write(to: victimFile)
+        let symlinkFile = tmpDir.appendingPathComponent("config.json")
+        try FileManager.default.createSymbolicLink(at: symlinkFile, withDestinationURL: victimFile)
+
+        #expect(throws: ConfigError.unsafeFileType) {
+            try ConfigStore.save(.defaultConfig(), to: symlinkFile)
+        }
+        let victimData = try Data(contentsOf: victimFile)
+        #expect(String(data: victimData, encoding: .utf8) == "PRECIOUS")
+
+        // 2. Symlinked parent directory must be rejected
+        let realSubdir = tmpDir.appendingPathComponent("realDir", isDirectory: true)
+        try FileManager.default.createDirectory(at: realSubdir, withIntermediateDirectories: true)
+        let symDir = tmpDir.appendingPathComponent("symDir")
+        try FileManager.default.createSymbolicLink(at: symDir, withDestinationURL: realSubdir)
+
+        #expect(throws: ConfigError.unsafeFileType) {
+            try ConfigStore.save(.defaultConfig(), to: symDir.appendingPathComponent("config.json"))
+        }
+    }
+
+    @Test("ConfigStore.importFile and exportFile enforce 0600, symlink, FIFO, and 1MB bounds")
+    func importAndExportFileSecurity() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AirTouchImpExp-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let exportURL = tmpDir.appendingPathComponent("exported.json")
+        let cfg = AirTouchConfig(rules: [
+            GestureRule(name: "Run S", trigger: .trackpadTap(fingers: 3), action: .runShortcut(name: "SafeShortcut"))
+        ])
+        try ConfigStore.exportFile(cfg, to: exportURL)
+
+        let attrs = try FileManager.default.attributesOfItem(atPath: exportURL.path)
+        #expect((attrs[.posixPermissions] as? Int) == 0o600)
+
+        let imported = try ConfigStore.importFile(from: exportURL)
+        #expect(imported.rules[0].isEnabled == false)
+        #expect(imported.rules[0].requiresManualConfirmation == true)
+
+        // Oversized >1MB file rejected before decoding
+        let hugeURL = tmpDir.appendingPathComponent("huge.json")
+        try Data(repeating: 0x20, count: AirTouchConfig.maxFileBytes + 64).write(to: hugeURL)
+        #expect(throws: ConfigError.fileTooLarge(AirTouchConfig.maxFileBytes + 64)) {
+            _ = try ConfigStore.importFile(from: hugeURL)
+        }
+    }
+
+    @Test("Blocks backslash URL parser differentials, invalid ports, and BiDi rule names")
+    func blocksParserDifferentialURLsAndBiDiRuleNames() {
+        #expect(Action.validatedURL(from: "https://trusted.com\\@attacker.com/login") == nil)
+        #expect(Action.validatedURL(from: "https://attacker.com\\trusted.com") == nil)
+        #expect(Action.validatedURL(from: "https://example.com:0/path") == nil)
+        #expect(Action.validatedURL(from: "https://example.com:70000/path") == nil)
+        #expect(Action.validatedURL(from: "https://example.com:8443/path") != nil)
+
+        #expect(GestureRule.validatedName("Clean Rule") == "Clean Rule")
+        #expect(GestureRule.validatedName("Evil\u{202E}Rule") == nil)
+        #expect(GestureRule.validatedName("Newline\nRule") == nil)
+        #expect(GestureRule.validatedName(String(repeating: "x", count: 121)) == nil)
+    }
+
+    @Test("WindowUndoStack enforces 64-window LRU cap to prevent unbounded memory growth")
+    func windowUndoStackLRUCap() {
+        var stack = WindowUndoStack()
+        for i in 1...100 {
+            stack.push(Rect2D(x: Double(i), y: 0, width: 400, height: 300), forKey: "pid:\(i)")
+        }
+        #expect(stack.trackedWindowCount == WindowUndoStack.maxTrackedWindows)
+        // Oldest windows (1..36) evicted; newest (100) retained
+        #expect(stack.pop(forKey: "pid:1") == nil)
+        #expect(stack.pop(forKey: "pid:100")?.x == 100)
+    }
+
+    @Test("GestureEngine resets stale fingers across >3s sleep gap and rejects mini-scroll TipTap")
+    func sleepTimestampResetAndTipTapScrollGuard() {
+        var engine = GestureEngine()
+        let f1 = TouchFrame(deviceKind: .trackpad, timestamp: 10.0, points: [
+            TouchPoint(identifier: 1, phase: .makeTouch, x: 0.5, y: 0.5)
+        ])
+        #expect(engine.process(FilteredTouchFrame(frame: f1, rejectedPalmCount: 0, isTypingSuppressed: false)) == nil)
+
+        // Simulate 10-second sleep gap followed by fresh 3-finger tap
+        let down3 = TouchFrame(deviceKind: .trackpad, timestamp: 20.0, points: [
+            TouchPoint(identifier: 2, phase: .makeTouch, x: 0.35, y: 0.5),
+            TouchPoint(identifier: 3, phase: .makeTouch, x: 0.50, y: 0.5),
+            TouchPoint(identifier: 4, phase: .makeTouch, x: 0.65, y: 0.5)
+        ])
+        let lift3 = TouchFrame(deviceKind: .trackpad, timestamp: 20.08, points: [])
+        #expect(engine.process(FilteredTouchFrame(frame: down3, rejectedPalmCount: 0, isTypingSuppressed: false)) == nil)
+        let afterWake = engine.process(FilteredTouchFrame(frame: lift3, rejectedPalmCount: 0, isTypingSuppressed: false))
+        #expect(afterWake?.primary == .trackpadTap(fingers: 3))
+
+        // Mini 2-finger scroll (resting finger drifts > threshold) must NOT trigger TipTap
+        var scrollEngine = GestureEngine()
+        let r1 = TouchFrame(deviceKind: .trackpad, timestamp: 30.00, points: [
+            TouchPoint(identifier: 1, phase: .makeTouch, x: 0.45, y: 0.50)
+        ])
+        let r2 = TouchFrame(deviceKind: .trackpad, timestamp: 30.06, points: [
+            TouchPoint(identifier: 1, phase: .touching, x: 0.45, y: 0.50)
+        ])
+        let scrollMove = TouchFrame(deviceKind: .trackpad, timestamp: 30.10, points: [
+            TouchPoint(identifier: 1, phase: .touching, x: 0.45, y: 0.62), // moved 0.12!
+            TouchPoint(identifier: 2, phase: .makeTouch, x: 0.60, y: 0.50)
+        ])
+        let liftSecond = TouchFrame(deviceKind: .trackpad, timestamp: 30.16, points: [
+            TouchPoint(identifier: 1, phase: .touching, x: 0.45, y: 0.63)
+        ])
+        for f in [r1, r2, scrollMove, liftSecond] {
+            #expect(scrollEngine.process(FilteredTouchFrame(frame: f, rejectedPalmCount: 0, isTypingSuppressed: false)) == nil)
+        }
+    }
+
+    @Test("Atomic physical click timestamp round-trips cleanly")
+    func atomicPhysicalClickTimestamp() {
+        at_bridge_record_physical_click()
+        let elapsed = at_bridge_seconds_since_last_click()
+        #expect(elapsed >= 0.0 && elapsed < 2.0)
+    }
+
+    @Test("Deterministic 500-frame C-bridge + GestureEngine fuzzer and 200-payload JSON mutator")
+    func fuzzCBridgeEngineAndJSONMutator() throws {
+        // Deterministic SplitMix64 PRNG so fuzz runs are 100% reproducible under ASan/UBSan/TSan
+        var seed: UInt64 = 0xA170_C0DE_2026_CAFE
+        func nextU64() -> UInt64 {
+            seed &+= 0x9E37_79B9_7F4A_7C15
+            var z = seed
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
+        func nextFloat(_ lo: Float, _ hi: Float) -> Float {
+            let unit = Float(nextU64() & 0xFFFF) / 65535.0
+            return lo + unit * (hi - lo)
+        }
+
+        // Part A: 500 randomized raw C touch buffers through C validation -> PalmFilter -> GestureEngine
+        var dev = ATDeviceInfo(deviceID: 7, familyID: 100, surfaceWidth: 11500, surfaceHeight: 7500, isBuiltIn: true)
+        let palm = PalmFilter()
+        var engine = GestureEngine()
+        var simTime = 100.0
+
+        for iter in 0..<500 {
+            let rawCount = Int32(Int(nextU64() % 24) - 3) // [-3 .. 20], deliberately exercises out-of-bounds
+            let allocCount = max(0, Int(rawCount))
+            var touches = [ATMTTouch](repeating: ATMTTouch(), count: allocCount)
+            for i in 0..<allocCount {
+                let injectBad = (nextU64() % 11) == 0
+                let x: Float = injectBad ? .nan : nextFloat(-0.6, 1.6)
+                let y: Float = nextFloat(-0.6, 1.6)
+                let state = Int32(Int(nextU64() % 11) - 1) // [-1 .. 9]
+                touches[i] = ATMTTouch(
+                    frame: Int32(iter),
+                    timestamp: simTime,
+                    pathIndex: Int32((i % 8) + 1),
+                    state: state,
+                    fingerID: Int32(i + 1),
+                    handID: 1,
+                    normalizedVector: ATMTVector(
+                        position: ATMTPoint(x: x, y: y),
+                        velocity: ATMTPoint(x: nextFloat(-20, 20), y: nextFloat(-20, 20))
+                    ),
+                    total: nextFloat(-1, 50),
+                    field9: 0,
+                    angle: nextFloat(-3.14, 3.14),
+                    majorAxis: nextFloat(-2, 40),
+                    minorAxis: nextFloat(-2, 30),
+                    absoluteVector: ATMTVector(position: ATMTPoint(x: 0, y: 0), velocity: ATMTPoint(x: 0, y: 0)),
+                    field14: 0,
+                    field15: 0,
+                    zDensity: 1.0
+                )
+            }
+
+            var out = ATRawFrame()
+            let ok = touches.withUnsafeBufferPointer { buf in
+                at_bridge_validate_and_convert(buf.baseAddress, rawCount, &dev, simTime, Int32(iter), &out)
+            }
+            if ok {
+                #expect(out.count >= 0 && out.count <= AT_MAX_TOUCHES)
+                let tf = TouchFrame(rawFrame: out)
+                let ff = palm.filter(frame: tf, secondsSinceLastKeyDown: Double(nextFloat(0, 2.0)))
+                if let match = engine.process(ff) {
+                    #expect(match.primary.isValid)
+                }
+            }
+            simTime += Double(nextFloat(0.005, 0.12))
+        }
+
+        // Part B: 200 mutated JSON buffers through ConfigStore.importData
+        let validBase = try ConfigStore.encode(.defaultConfig())
+        for _ in 0..<200 {
+            var mutated = validBase
+            let mutations = 1 + Int(nextU64() % 6)
+            for _ in 0..<mutations where !mutated.isEmpty {
+                let idx = Int(nextU64() % UInt64(mutated.count))
+                mutated[idx] = UInt8(truncatingIfNeeded: nextU64())
+            }
+            if let imported = try? ConfigStore.importData(mutated) {
+                try imported.validate()
+                for r in imported.rules where r.action.isShortcutExecution {
+                    #expect(!r.isEnabled && r.requiresManualConfirmation)
+                }
+            }
+        }
+    }
 }

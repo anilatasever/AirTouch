@@ -31,12 +31,12 @@ cp "$BIN_PATH" "$MACOS_DIR/$APP_NAME"
 chmod 755 "$MACOS_DIR/$APP_NAME"
 cp "$ROOT_DIR/Support/Info.plist" "$CONTENTS_DIR/Info.plist"
 
-# Strip unneeded LC_RPATH entries (all linked dylibs use absolute /System or /usr/lib paths)
-for RPATH in $(otool -l "$MACOS_DIR/$APP_NAME" | awk '/cmd LC_RPATH/{getline; getline; print $2}'); do
-    if [[ "$RPATH" != "/usr/lib/swift" ]]; then
+# Strip unneeded LC_RPATH entries safely (quote-safe for paths with spaces)
+while IFS= read -r RPATH; do
+    if [[ -n "$RPATH" && "$RPATH" != "/usr/lib/swift" ]]; then
         install_name_tool -delete_rpath "$RPATH" "$MACOS_DIR/$APP_NAME" 2>/dev/null || true
     fi
-done
+done < <(otool -l "$MACOS_DIR/$APP_NAME" | awk '/cmd LC_RPATH/{getline; getline; print $2}')
 
 # Copy localization resources directly into Contents/Resources for standard macOS lookup
 cp -R "$ROOT_DIR/Sources/AirTouchApp/Resources/tr.lproj" "$RESOURCES_DIR/"
@@ -59,10 +59,15 @@ if [[ -z "$SIGN_IDENTITY" ]]; then
 fi
 echo "      Using signing identity: $SIGN_IDENTITY"
 
-echo "[4/5] Signing with Hardened Runtime and empty entitlements..."
+echo "[4/5] Signing inside-out with Hardened Runtime and empty entitlements..."
+if [[ -d "$RESOURCES_DIR/${APP_NAME}_${APP_NAME}App.bundle" ]]; then
+    codesign \
+        --force \
+        --sign "$SIGN_IDENTITY" \
+        "$RESOURCES_DIR/${APP_NAME}_${APP_NAME}App.bundle"
+fi
 codesign \
     --force \
-    --deep \
     --options runtime \
     --entitlements "$ROOT_DIR/Support/AirTouch.entitlements" \
     --sign "$SIGN_IDENTITY" \

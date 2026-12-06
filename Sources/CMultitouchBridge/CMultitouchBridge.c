@@ -8,6 +8,7 @@
 #include <stdatomic.h>
 #include <stddef.h>
 #include <string.h>
+#include <unistd.h>
 
 // Compile-time ABI layout checks for arm64 / x86_64 Apple MultitouchSupport MTTouch
 _Static_assert(sizeof(ATMTPoint) == 8, "ATMTPoint must be 8 bytes");
@@ -61,6 +62,7 @@ typedef struct {
     MTDeviceRef deviceRef;
     ATDeviceInfo info;
     bool isMagicMouse;
+    _Atomic int32_t activeFingers;
 } ATDeviceSlot;
 
 static os_unfair_lock g_lifecycle_lock = OS_UNFAIR_LOCK_INIT;
@@ -86,6 +88,19 @@ static _Atomic int32_t g_atomic_last_family_id = 0;
 static _Atomic bool g_atomic_last_is_built_in = true;
 static _Atomic uint32_t g_atomic_last_centroid_x_bits = 0;
 static _Atomic uint32_t g_atomic_last_centroid_y_bits = 0;
+static _Atomic uint64_t g_atomic_last_click_time_bits = 0;
+
+static inline uint64_t double_to_bits(double v) {
+    uint64_t bits = 0;
+    memcpy(&bits, &v, sizeof(bits));
+    return bits;
+}
+
+static inline double bits_to_double(uint64_t bits) {
+    double v = 0.0;
+    memcpy(&v, &bits, sizeof(v));
+    return v;
+}
 
 static inline uint32_t float_to_bits(float v) {
     uint32_t bits = 0;
@@ -246,7 +261,7 @@ static int mt_contact_callback(
     }
 
     ATDeviceInfo matchedInfo = {0};
-    bool isMagicMouse = false;
+    int32_t matchedSlot = -1;
     int32_t slotCount = atomic_load_explicit(&g_slot_count, memory_order_acquire);
     if (slotCount > AT_MAX_DEVICES) {
         slotCount = AT_MAX_DEVICES;
@@ -254,7 +269,7 @@ static int mt_contact_callback(
     for (int32_t i = 0; i < slotCount; i++) {
         if (g_slots[i].deviceRef == device) {
             matchedInfo = g_slots[i].info;
-            isMagicMouse = g_slots[i].isMagicMouse;
+            matchedSlot = i;
             break;
         }
     }
@@ -304,12 +319,32 @@ static int mt_contact_callback(
     float cx = activeCount > 0 ? (sumX / (float)activeCount) : 0.5f;
     float cy = activeCount > 0 ? (sumY / (float)activeCount) : 0.5f;
 
-    atomic_store_explicit(&g_atomic_active_fingers, activeCount, memory_order_release);
-    if (isMagicMouse) {
-        atomic_store_explicit(&g_atomic_mouse_fingers, activeCount, memory_order_release);
-    } else {
-        atomic_store_explicit(&g_atomic_trackpad_fingers, activeCount, memory_order_release);
+    // Update per-slot active finger count so multiple connected trackpads/mice never overwrite each other
+    if (matchedSlot >= 0 && matchedSlot < slotCount) {
+        atomic_store_explicit(&g_slots[matchedSlot].activeFingers, activeCount, memory_order_release);
     }
+
+    int32_t maxTrackpad = 0;
+    int32_t maxMouse = 0;
+    for (int32_t i = 0; i < slotCount; i++) {
+        int32_t c = atomic_load_explicit(&g_slots[i].activeFingers, memory_order_acquire);
+        if (g_slots[i].isMagicMouse) {
+            if (c > maxMouse) { maxMouse = c; }
+        } else {
+            if (c > maxTrackpad) { maxTrackpad = c; }
+        }
+    }
+    if (matchedSlot < 0) {
+        if (classify_is_magic_mouse(&matchedInfo)) {
+            maxMouse = activeCount;
+        } else {
+            maxTrackpad = activeCount;
+        }
+    }
+
+    atomic_store_explicit(&g_atomic_active_fingers, activeCount, memory_order_release);
+    atomic_store_explicit(&g_atomic_mouse_fingers, maxMouse, memory_order_release);
+    atomic_store_explicit(&g_atomic_trackpad_fingers, maxTrackpad, memory_order_release);
     atomic_store_explicit(&g_atomic_last_device_id, matchedInfo.deviceID, memory_order_release);
     atomic_store_explicit(&g_atomic_last_family_id, matchedInfo.familyID, memory_order_release);
     atomic_store_explicit(&g_atomic_last_is_built_in, matchedInfo.isBuiltIn, memory_order_release);
@@ -327,6 +362,9 @@ static int mt_contact_callback(
 }
 
 static void stop_devices_locked(void) {
+    // Transition status away from Running FIRST so new/concurrent callbacks exit immediately.
+    atomic_store_explicit(&g_status, ATBridgeStatusIdle, memory_order_release);
+
     int32_t currentCount = atomic_load_explicit(&g_slot_count, memory_order_acquire);
     if (currentCount > AT_MAX_DEVICES) {
         currentCount = AT_MAX_DEVICES;
@@ -343,12 +381,15 @@ static void stop_devices_locked(void) {
         }
     }
 
-    // Drain any in-flight HID thread callback before mutating g_slots or releasing devices
-    for (int spin = 0; spin < 10000; spin++) {
-        if (atomic_load_explicit(&g_in_flight_callbacks, memory_order_acquire) == 0) {
-            break;
+    // Unconditionally drain all in-flight HID callbacks before mutating g_slots or releasing devices
+    int spin = 0;
+    while (atomic_load_explicit(&g_in_flight_callbacks, memory_order_acquire) > 0) {
+        if (spin < 2000) {
+            sched_yield();
+            spin++;
+        } else {
+            usleep(200);
         }
-        sched_yield();
     }
 
     if (g_mt.loaded) {
@@ -422,6 +463,7 @@ static ATBridgeStatus start_devices_locked(void) {
         g_slots[attached].deviceRef = dev;
         g_slots[attached].info = info;
         g_slots[attached].isMagicMouse = classify_is_magic_mouse(&info);
+        atomic_store_explicit(&g_slots[attached].activeFingers, 0, memory_order_relaxed);
         attached++;
     }
 
@@ -510,6 +552,21 @@ ATAtomicTouchSnapshot at_bridge_get_atomic_snapshot(void) {
     snap.lastCentroidX = bits_to_float(atomic_load_explicit(&g_atomic_last_centroid_x_bits, memory_order_acquire));
     snap.lastCentroidY = bits_to_float(atomic_load_explicit(&g_atomic_last_centroid_y_bits, memory_order_acquire));
     return snap;
+}
+
+void at_bridge_record_physical_click(void) {
+    double now = CFAbsoluteTimeGetCurrent();
+    atomic_store_explicit(&g_atomic_last_click_time_bits, double_to_bits(now), memory_order_release);
+}
+
+double at_bridge_seconds_since_last_click(void) {
+    uint64_t bits = atomic_load_explicit(&g_atomic_last_click_time_bits, memory_order_acquire);
+    if (bits == 0) {
+        return 1e9;
+    }
+    double last = bits_to_double(bits);
+    double diff = CFAbsoluteTimeGetCurrent() - last;
+    return diff >= 0.0 ? diff : 0.0;
 }
 
 // MARK: - Optional Private CoreDockSendNotification (isolated here)

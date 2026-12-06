@@ -6,14 +6,27 @@ import SwiftUI
 @MainActor
 private final class ShortcutRecorderModel: ObservableObject {
     @Published var isRecording = false
-    private var monitor: Any?
+    nonisolated(unsafe) private var monitor: Any?
+
+    private static let standaloneModifierKeyCodes: Set<UInt16> = [
+        54, 55, 56, 57, 58, 59, 60, 61, 62, 63
+    ]
+    private static let allowedUnmodifiedSpecialKeys: Set<UInt16> = [
+        36, 48, 49, 51, 53,
+        96, 97, 98, 99, 100, 101, 103, 109, 111, 118, 120, 122,
+        123, 124, 125, 126
+    ]
 
     func start(onCapture: @escaping @MainActor (UInt16, KeyModifiers) -> Void) {
         stop()
         isRecording = true
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
-            if event.keyCode == 53 && event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty {
+            let code = event.keyCode
+            if Self.standaloneModifierKeyCodes.contains(code) {
+                return nil
+            }
+            if code == 53 && event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty {
                 self.stop()
                 return nil
             }
@@ -22,24 +35,41 @@ private final class ShortcutRecorderModel: ObservableObject {
             if event.modifierFlags.contains(.option)  { mods.insert(.option) }
             if event.modifierFlags.contains(.control) { mods.insert(.control) }
             if event.modifierFlags.contains(.shift)   { mods.insert(.shift) }
-            onCapture(event.keyCode, mods)
+
+            // Require at least one modifier for regular character keys so plain typing isn't accidentally captured
+            guard !mods.isEmpty || Self.allowedUnmodifiedSpecialKeys.contains(code) else {
+                return nil
+            }
+            guard code <= 0x7F else {
+                return nil
+            }
+
+            onCapture(code, mods)
             self.stop()
             return nil
         }
     }
 
     func stop() {
-        if let monitor {
-            NSEvent.removeMonitor(monitor)
+        if let m = monitor {
+            NSEvent.removeMonitor(m)
         }
         monitor = nil
         isRecording = false
+    }
+
+    deinit {
+        if let m = monitor {
+            NSEvent.removeMonitor(m)
+        }
     }
 }
 
 /// Local-only shortcut recorder: monitors keyDown ONLY while the user clicks Record inside
 /// this focused settings sheet (zero global keyboard event tap).
 struct ShortcutRecorderView: View {
+    static let emptyKeyCodeSentinel: UInt16 = 0xFFFF
+
     @Binding var keyCode: UInt16
     @Binding var modifiers: KeyModifiers
     @StateObject private var recorder = ShortcutRecorderModel()
@@ -61,7 +91,7 @@ struct ShortcutRecorderView: View {
 
             Button(L10n.tr("shortcut.clear")) {
                 recorder.stop()
-                keyCode = 0
+                keyCode = Self.emptyKeyCodeSentinel
                 modifiers = []
             }
             .buttonStyle(.borderless)
@@ -72,7 +102,7 @@ struct ShortcutRecorderView: View {
     }
 
     private var displayText: String {
-        if modifiers.isEmpty && keyCode == 0 {
+        if keyCode > 0x7F {
             return L10n.tr("shortcut.record")
         }
         return ShortcutFormatter.format(keyCode: keyCode, modifiers: modifiers)

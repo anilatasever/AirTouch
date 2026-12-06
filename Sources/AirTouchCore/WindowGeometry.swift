@@ -216,12 +216,18 @@ public enum WindowGeometry {
     }
 }
 
-/// Bounded 20-step Undo Stack storing prior window rects keyed by window identity.
+/// Bounded Undo Stack (max 20 steps per window, max 64 tracked windows with LRU eviction).
 public struct WindowUndoStack: Sendable {
     public static let maxEntriesPerWindow = 20
+    public static let maxTrackedWindows = 64
     private var storage: [String: [Rect2D]] = [:]
+    private var windowOrder: [String] = []
 
     public init() {}
+
+    public var trackedWindowCount: Int {
+        storage.count
+    }
 
     public mutating func push(_ rect: Rect2D, forKey key: String) {
         var stack = storage[key] ?? []
@@ -233,6 +239,13 @@ public struct WindowUndoStack: Sendable {
             stack.removeFirst(stack.count - Self.maxEntriesPerWindow)
         }
         storage[key] = stack
+
+        windowOrder.removeAll { $0 == key }
+        windowOrder.append(key)
+        while windowOrder.count > Self.maxTrackedWindows {
+            let oldest = windowOrder.removeFirst()
+            storage.removeValue(forKey: oldest)
+        }
     }
 
     public mutating func pop(forKey key: String) -> Rect2D? {
@@ -242,6 +255,7 @@ public struct WindowUndoStack: Sendable {
         let popped = stack.removeLast()
         if stack.isEmpty {
             storage.removeValue(forKey: key)
+            windowOrder.removeAll { $0 == key }
         } else {
             storage[key] = stack
         }
@@ -254,5 +268,6 @@ public struct WindowUndoStack: Sendable {
 
     public mutating func clear() {
         storage.removeAll()
+        windowOrder.removeAll()
     }
 }
