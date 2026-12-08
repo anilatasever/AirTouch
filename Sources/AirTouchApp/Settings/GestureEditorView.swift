@@ -29,6 +29,7 @@ private final class GestureEditorModel: ObservableObject {
     @Published var deviceKind: DeviceKind = .trackpad
     @Published var gestureCategory: GestureCategory = .tap
     @Published var trigger: GestureTrigger = .trackpadTap(fingers: 3)
+    @Published var hoveredTrigger: GestureTrigger? = nil
     @Published var requiredModifiers: KeyModifiers = []
     @Published var overrideSystemConflict: Bool = false
     @Published var category: EditorActionCategory = .mouse
@@ -127,6 +128,7 @@ private final class GestureEditorModel: ObservableObject {
 
     func selectDevice(_ newDevice: DeviceKind) {
         deviceKind = newDevice
+        hoveredTrigger = nil
         let cats = availableCategories(for: newDevice)
         if !cats.contains(gestureCategory), let firstCat = cats.first {
             gestureCategory = firstCat
@@ -139,6 +141,7 @@ private final class GestureEditorModel: ObservableObject {
 
     func selectCategory(_ newCategory: GestureCategory) {
         gestureCategory = newCategory
+        hoveredTrigger = nil
         let matching = triggersForCurrentCategory()
         if !matching.contains(trigger), let firstTrigger = matching.first {
             selectTrigger(firstTrigger)
@@ -237,7 +240,7 @@ struct GestureEditorView: View {
             Divider()
             footerBar
         }
-        .frame(width: 860, height: 676)
+        .frame(width: 864, height: 704)
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
@@ -464,7 +467,7 @@ struct GestureEditorView: View {
 
             Divider()
 
-            // Selectable Visual Gesture Area (Interactive Trackpad Surface for Corners, Tile Grid for others)
+            // Selectable Visual Gesture Area (Interactive Trackpad Surface for Corners, Tile Grid + Live Animation for others)
             if model.deviceKind == .trackpad && model.gestureCategory == .corner {
                 TrackpadCornerPickerView(
                     selectedTrigger: model.trigger,
@@ -484,6 +487,13 @@ struct GestureEditorView: View {
                     }
                     .padding(.vertical, 2)
                 }
+
+                // Live animated how-to demonstration for hovered (or currently selected) gesture
+                GestureAnimationPreviewView(
+                    trigger: model.hoveredTrigger ?? model.trigger,
+                    requiredModifiers: model.requiredModifiers,
+                    isHoveringCandidate: model.hoveredTrigger != nil && model.hoveredTrigger != model.trigger
+                )
             }
 
             if showsModifierStrip {
@@ -637,6 +647,7 @@ struct GestureEditorView: View {
 
     private func triggerTile(_ t: GestureTrigger) -> some View {
         let isSelected = model.trigger == t
+        let isHovered = model.hoveredTrigger == t
         let conflict = ConflictDetector.evaluate(
             trigger: t,
             requiredModifiers: model.requiredModifiers,
@@ -655,7 +666,7 @@ struct GestureEditorView: View {
                         .frame(width: 30, height: 30)
                     Image(systemName: L10n.symbolName(for: t))
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(isLocked ? .red.opacity(0.8) : (isSelected ? Color.accentColor : .primary))
+                        .foregroundStyle(isLocked ? .red.opacity(0.8) : (isSelected || isHovered ? Color.accentColor : .primary))
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -689,18 +700,31 @@ struct GestureEditorView: View {
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                isSelected ? Color.accentColor.opacity(0.12) : Color(nsColor: .windowBackgroundColor),
+                isSelected
+                    ? Color.accentColor.opacity(0.12)
+                    : (isHovered ? Color.accentColor.opacity(0.06) : Color(nsColor: .windowBackgroundColor)),
                 in: RoundedRectangle(cornerRadius: 9)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 9)
                     .strokeBorder(
-                        isSelected ? Color.accentColor : (isLocked ? Color.red.opacity(0.25) : Color.secondary.opacity(0.16)),
+                        isSelected
+                            ? Color.accentColor
+                            : (isHovered
+                                ? Color.accentColor.opacity(0.55)
+                                : (isLocked ? Color.red.opacity(0.25) : Color.secondary.opacity(0.16))),
                         lineWidth: isSelected ? 1.5 : 1
                     )
             )
         }
         .buttonStyle(.plain)
+        .onHover { hovering in
+            if hovering {
+                model.hoveredTrigger = t
+            } else if model.hoveredTrigger == t {
+                model.hoveredTrigger = nil
+            }
+        }
     }
 
     // MARK: - Right Panel: Visual Action Picker

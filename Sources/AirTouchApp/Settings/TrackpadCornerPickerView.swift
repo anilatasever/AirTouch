@@ -102,6 +102,7 @@ private enum CornerInteractionMode: CaseIterable, Identifiable {
 @MainActor
 private final class CornerPickerHoverState: ObservableObject {
     @Published var hoveredCorner: CornerRegion? = nil
+    @Published var hoveredMode: CornerInteractionMode? = nil
 }
 
 /// Interactive anodized MacBook Trackpad visual corner selector replacing flat text lists.
@@ -122,6 +123,14 @@ struct TrackpadCornerPickerView: View {
         CornerInteractionMode.from(selectedTrigger)
     }
 
+    private var previewMode: CornerInteractionMode {
+        hoverState.hoveredMode ?? activeMode
+    }
+
+    private var previewCorner: CornerRegion {
+        hoverState.hoveredCorner ?? activeCorner
+    }
+
     private var oneFingerTapHasWarning: Bool {
         ConflictDetector.evaluate(
             trigger: .trackpadCornerTap(corner: activeCorner, fingers: 1),
@@ -139,58 +148,70 @@ struct TrackpadCornerPickerView: View {
                 }
             }
 
-            // 2. Interactive Anodized Trackpad Surface with 4 directly clickable corner hot-zones
-            ZStack {
-                // Sleek MacBook Force Touch Trackpad glass surface
-                RoundedRectangle(cornerRadius: 15)
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                Color(red: 0.13, green: 0.15, blue: 0.20),
-                                Color(red: 0.07, green: 0.08, blue: 0.12)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
+            // 2. Interactive Anodized Trackpad Surface with live animated finger ripples on hovered/selected corner
+            TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+                let cycle = 1.65
+                let phase = (timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: cycle) + cycle)
+                    .truncatingRemainder(dividingBy: cycle) / cycle
+                let surfacePressed = previewMode == .physicalClick && phase >= 0.22 && phase <= 0.56
+                let pressScale: CGFloat = surfacePressed ? CGFloat(1.0 - 0.018 * sin(((phase - 0.22) / 0.34) * .pi)) : 1.0
+
+                ZStack {
+                    // Sleek MacBook Force Touch Trackpad glass surface
+                    RoundedRectangle(cornerRadius: 15)
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    Color(red: 0.13, green: 0.15, blue: 0.20),
+                                    Color(red: 0.07, green: 0.08, blue: 0.12)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
                         )
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 15)
-                            .strokeBorder(Color.white.opacity(0.16), lineWidth: 1.3)
-                    )
-                    .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 15)
+                                .strokeBorder(
+                                    surfacePressed ? Color.accentColor.opacity(0.75) : Color.white.opacity(0.16),
+                                    lineWidth: surfacePressed ? 1.6 : 1.3
+                                )
+                        )
+                        .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
 
-                // Subtle center Trackpad orientation watermark & active corner zone ratio
-                VStack(spacing: 2.5) {
-                    Image(systemName: "rectangle.and.hand.point.up.left")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.22))
-                    Text(L10n.tr("editor.device.trackpad").uppercased())
-                        .font(.system(size: 8.5, weight: .bold, design: .rounded))
-                        .tracking(1.2)
-                        .foregroundStyle(.white.opacity(0.26))
-                    Text(L10n.format("editor.corner.zoneBadge", Int((cornerSize * 100.0).rounded())))
-                        .font(.system(size: 8.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.34))
-                }
-                .allowsHitTesting(false)
+                    // Subtle center Trackpad orientation watermark & active corner zone ratio
+                    VStack(spacing: 2.5) {
+                        Image(systemName: "rectangle.and.hand.point.up.left")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.22))
+                        Text(L10n.tr("editor.device.trackpad").uppercased())
+                            .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                            .tracking(1.2)
+                            .foregroundStyle(.white.opacity(0.26))
+                        Text(L10n.format("editor.corner.zoneBadge", Int((cornerSize * 100.0).rounded())))
+                            .font(.system(size: 8.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.34))
+                    }
+                    .allowsHitTesting(false)
 
-                // 4 Directly Clickable Physical Corners
-                VStack(spacing: 0) {
-                    HStack(spacing: 0) {
-                        cornerPad(.topLeft)
-                        Spacer(minLength: 40)
-                        cornerPad(.topRight)
+                    // 4 Directly Clickable Physical Corners
+                    VStack(spacing: 0) {
+                        HStack(spacing: 0) {
+                            cornerPad(.topLeft, phase: phase)
+                            Spacer(minLength: 40)
+                            cornerPad(.topRight, phase: phase)
+                        }
+                        Spacer(minLength: 14)
+                        HStack(spacing: 0) {
+                            cornerPad(.bottomLeft, phase: phase)
+                            Spacer(minLength: 40)
+                            cornerPad(.bottomRight, phase: phase)
+                        }
                     }
-                    Spacer(minLength: 14)
-                    HStack(spacing: 0) {
-                        cornerPad(.bottomLeft)
-                        Spacer(minLength: 40)
-                        cornerPad(.bottomRight)
-                    }
+                    .padding(9)
                 }
-                .padding(9)
+                .scaleEffect(pressScale)
             }
-            .frame(minHeight: 138, idealHeight: 168, maxHeight: 184)
+            .frame(minHeight: 144, idealHeight: 174, maxHeight: 192)
 
             // 3. Concise hint
             HStack(spacing: 5) {
@@ -240,11 +261,19 @@ struct TrackpadCornerPickerView: View {
             )
         }
         .buttonStyle(.plain)
+        .onHover { hovering in
+            if hovering {
+                hoverState.hoveredMode = mode
+            } else if hoverState.hoveredMode == mode {
+                hoverState.hoveredMode = nil
+            }
+        }
     }
 
-    private func cornerPad(_ corner: CornerRegion) -> some View {
+    private func cornerPad(_ corner: CornerRegion, phase: Double) -> some View {
         let isSelected = activeCorner == corner
         let isHovered = hoverState.hoveredCorner == corner
+        let isAnimating = previewCorner == corner
         let isTop = (corner == .topLeft || corner == .topRight)
         let isLeft = (corner == .topLeft || corner == .bottomLeft)
         let isWarn = isSelected && activeMode == .oneFingerTap && oneFingerTapHasWarning
@@ -261,7 +290,7 @@ struct TrackpadCornerPickerView: View {
                     if !isLeft {
                         Spacer(minLength: 0)
                     }
-                    fingerGlyph(isSelected: isSelected)
+                    fingerGlyph(isSelected: isSelected, isAnimating: isAnimating, phase: phase)
                     if isSelected {
                         Image(systemName: isWarn ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                             .font(.system(size: 11, weight: .bold))
@@ -317,33 +346,60 @@ struct TrackpadCornerPickerView: View {
     }
 
     @ViewBuilder
-    private func fingerGlyph(isSelected: Bool) -> some View {
-        let tint: Color = isSelected ? .white : .white.opacity(0.45)
-        switch activeMode {
+    private func fingerGlyph(isSelected: Bool, isAnimating: Bool, phase: Double) -> some View {
+        let tint: Color = (isSelected || isAnimating) ? .white : .white.opacity(0.45)
+        let rippleActive = isAnimating && phase >= 0.18 && phase <= 0.76
+        let ru = rippleActive ? (phase - 0.18) / 0.58 : 0.0
+        let tapDown = isAnimating && phase >= 0.16 && phase <= 0.48
+        let dotScale: CGFloat = isAnimating ? (tapDown ? 0.88 : 1.06) : 1.0
+
+        switch previewMode {
         case .physicalClick:
             ZStack {
+                if rippleActive {
+                    Circle()
+                        .strokeBorder(Color.cyan.opacity((1.0 - ru) * 0.9), lineWidth: 1.5)
+                        .frame(width: CGFloat(12 + ru * 14), height: CGFloat(12 + ru * 14))
+                }
                 Circle()
-                    .strokeBorder(tint.opacity(0.70), lineWidth: 1.4)
+                    .strokeBorder(tint.opacity(0.75), lineWidth: 1.4)
                     .frame(width: 15, height: 15)
                 Circle()
                     .fill(tint)
                     .frame(width: 7, height: 7)
+                    .scaleEffect(dotScale)
             }
+            .frame(width: 24, height: 20)
         case .oneFingerTap:
-            Circle()
-                .fill(tint)
-                .frame(width: 9, height: 9)
-                .overlay(
+            ZStack {
+                if rippleActive {
                     Circle()
-                        .fill(tint.opacity(0.28))
-                        .frame(width: 15, height: 15)
-                )
-        case .threeFingerTap:
-            HStack(spacing: 3) {
-                Circle().fill(tint).frame(width: 5.5, height: 5.5)
-                Circle().fill(tint).frame(width: 6.5, height: 6.5).offset(y: -2)
-                Circle().fill(tint).frame(width: 5.5, height: 5.5)
+                        .strokeBorder(Color.cyan.opacity((1.0 - ru) * 0.9), lineWidth: 1.4)
+                        .frame(width: CGFloat(10 + ru * 14), height: CGFloat(10 + ru * 14))
+                }
+                Circle()
+                    .fill(tint)
+                    .frame(width: 9, height: 9)
+                    .scaleEffect(dotScale)
+                    .opacity(isAnimating ? (tapDown ? 1.0 : 0.45) : 0.65)
             }
+            .frame(width: 24, height: 20)
+        case .threeFingerTap:
+            ZStack {
+                if rippleActive {
+                    Circle()
+                        .strokeBorder(Color.cyan.opacity((1.0 - ru) * 0.85), lineWidth: 1.3)
+                        .frame(width: CGFloat(16 + ru * 12), height: CGFloat(16 + ru * 12))
+                }
+                HStack(spacing: 3) {
+                    Circle().fill(tint).frame(width: 5.5, height: 5.5)
+                    Circle().fill(tint).frame(width: 6.5, height: 6.5).offset(y: -2)
+                    Circle().fill(tint).frame(width: 5.5, height: 5.5)
+                }
+                .scaleEffect(dotScale)
+                .opacity(isAnimating ? (tapDown ? 1.0 : 0.45) : 0.65)
+            }
+            .frame(width: 28, height: 20)
         }
     }
 }
