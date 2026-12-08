@@ -11,6 +11,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     func show(appState: AppState) {
         boundAppState = appState
         if let existing = window {
+            if existing.isMiniaturized {
+                existing.deminiaturize(nil)
+            }
             NSApp.activate(ignoringOtherApps: true)
             existing.makeKeyAndOrderFront(nil)
             return

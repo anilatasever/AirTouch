@@ -66,9 +66,7 @@ final class AppState {
         accessibilityGranted = PermissionManager.isAccessibilityGranted()
         session.start()
         syncFromSession()
-        if !accessibilityGranted {
-            openSettings(tab: .permissions)
-        }
+        openSettings(tab: accessibilityGranted ? selectedTab : .permissions)
     }
 
     func stop() {

@@ -14,12 +14,22 @@ final class AirTouchAppDelegate: NSObject, NSApplicationDelegate {
             let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
                 .filter { $0.processIdentifier != myPID }
             if !others.isEmpty {
+                others.first?.activate(options: [])
                 NSApp.terminate(nil)
                 return
             }
         }
-        NSApp.setActivationPolicy(.accessory)
+        NSApp.setActivationPolicy(.regular)
         appState.start()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        appState.openSettings(tab: appState.selectedTab)
+        return true
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
     }
 
     func applicationWillTerminate(_ notification: Notification) {
