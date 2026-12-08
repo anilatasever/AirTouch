@@ -8,6 +8,7 @@
 #include <stdatomic.h>
 #include <stddef.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 // Compile-time ABI layout checks for arm64 / x86_64 Apple MultitouchSupport MTTouch
@@ -79,7 +80,9 @@ static _Atomic int32_t g_status = ATBridgeStatusIdle;
 static _Atomic int32_t g_consecutive_invalid_frames = 0;
 static _Atomic int32_t g_in_flight_callbacks = 0;
 
-// Lock-free atomic snapshot fields read by ClickTap
+// Lock-free reader / serialized-writer seqlock snapshot fields read by ClickTap
+static os_unfair_lock g_snapshot_write_lock = OS_UNFAIR_LOCK_INIT;
+static _Atomic uint32_t g_snapshot_seq = 0;
 static _Atomic int32_t g_atomic_active_fingers = 0;
 static _Atomic int32_t g_atomic_trackpad_fingers = 0;
 static _Atomic int32_t g_atomic_mouse_fingers = 0;
@@ -88,19 +91,13 @@ static _Atomic int32_t g_atomic_last_family_id = 0;
 static _Atomic bool g_atomic_last_is_built_in = true;
 static _Atomic uint32_t g_atomic_last_centroid_x_bits = 0;
 static _Atomic uint32_t g_atomic_last_centroid_y_bits = 0;
-static _Atomic uint64_t g_atomic_last_click_time_bits = 0;
+static _Atomic uint64_t g_atomic_last_click_ns = 0;
 
-static inline uint64_t double_to_bits(double v) {
-    uint64_t bits = 0;
-    memcpy(&bits, &v, sizeof(bits));
-    return bits;
-}
-
-static inline double bits_to_double(uint64_t bits) {
-    double v = 0.0;
-    memcpy(&v, &bits, sizeof(v));
-    return v;
-}
+// Lock-free atomic palm rejection thresholds mirrored from PalmRejectionConfig for ClickTap
+static _Atomic bool g_palm_enabled = true;
+static _Atomic uint32_t g_palm_max_major_bits = 0x41B00000u; // 22.0f
+static _Atomic uint32_t g_palm_max_minor_bits = 0x41800000u; // 16.0f
+static _Atomic uint32_t g_palm_edge_width_bits = 0x3D75C28Fu; // 0.06f
 
 static inline uint32_t float_to_bits(float v) {
     uint32_t bits = 0;
@@ -204,6 +201,7 @@ bool at_bridge_validate_and_convert(
         // - normalized coordinates in [-0.5..1.5] (Apple trackpad edges slightly exceed [0..1])
         // - axes and pressure must be finite and non-negative within plausible bounds
         if (src->state < ATTouchStateNotTracking || src->state > ATTouchStateOutOfRange) {
+            memset(outFrame, 0, sizeof(*outFrame));
             return false;
         }
         const float nx = src->normalizedVector.position.x;
@@ -217,15 +215,19 @@ bool at_bridge_validate_and_convert(
 
         if (!isfinite(nx) || !isfinite(ny) || !isfinite(vx) || !isfinite(vy) ||
             !isfinite(maj) || !isfinite(minA) || !isfinite(ang) || !isfinite(tot)) {
+            memset(outFrame, 0, sizeof(*outFrame));
             return false;
         }
         if (nx < -0.5f || nx > 1.5f || ny < -0.5f || ny > 1.5f) {
+            memset(outFrame, 0, sizeof(*outFrame));
             return false;
         }
         if (maj < 0.0f || maj > 500.0f || minA < 0.0f || minA > 500.0f) {
+            memset(outFrame, 0, sizeof(*outFrame));
             return false;
         }
         if (fabsf(vx) > 1000.0f || fabsf(vy) > 1000.0f || tot < -10.0f || tot > 10000.0f) {
+            memset(outFrame, 0, sizeof(*outFrame));
             return false;
         }
 
@@ -243,6 +245,47 @@ bool at_bridge_validate_and_convert(
     }
 
     return true;
+}
+
+void at_bridge_set_palm_filter(ATPalmFilterParams params) {
+    if (!isfinite(params.maxMajorAxis) || params.maxMajorAxis < 6.0f || params.maxMajorAxis > 80.0f) {
+        return;
+    }
+    if (!isfinite(params.maxMinorAxis) || params.maxMinorAxis < 4.0f || params.maxMinorAxis > 60.0f) {
+        return;
+    }
+    if (!isfinite(params.edgeExclusionWidth) || params.edgeExclusionWidth < 0.0f || params.edgeExclusionWidth > 0.25f) {
+        return;
+    }
+    atomic_store_explicit(&g_palm_max_major_bits, float_to_bits(params.maxMajorAxis), memory_order_release);
+    atomic_store_explicit(&g_palm_max_minor_bits, float_to_bits(params.maxMinorAxis), memory_order_release);
+    atomic_store_explicit(&g_palm_edge_width_bits, float_to_bits(params.edgeExclusionWidth), memory_order_release);
+    atomic_store_explicit(&g_palm_enabled, params.enabled, memory_order_release);
+}
+
+bool at_bridge_is_palm_sample(const ATTouchSample *sample, bool isMagicMouse) {
+    if (!sample) {
+        return false;
+    }
+    if (!atomic_load_explicit(&g_palm_enabled, memory_order_acquire)) {
+        return false;
+    }
+    float maxMajor = bits_to_float(atomic_load_explicit(&g_palm_max_major_bits, memory_order_acquire));
+    float maxMinor = bits_to_float(atomic_load_explicit(&g_palm_max_minor_bits, memory_order_acquire));
+    float edgeW = bits_to_float(atomic_load_explicit(&g_palm_edge_width_bits, memory_order_acquire));
+
+    if (sample->majorAxis > maxMajor || sample->minorAxis > maxMinor) {
+        return true;
+    }
+    if (!isMagicMouse && edgeW > 0.0f) {
+        bool inSideEdge = (sample->normX < edgeW) || (sample->normX > (1.0f - edgeW));
+        bool inLowerZone = (sample->normY < 0.48f);
+        bool wideEdgeTouch = (sample->majorAxis > (maxMajor * 0.62f));
+        if (inSideEdge && inLowerZone && wideEdgeTouch) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // Hot-path callback invoked on MultitouchSupport's HID thread.
@@ -272,6 +315,11 @@ static int mt_contact_callback(
             matchedSlot = i;
             break;
         }
+    }
+    if (matchedSlot < 0) {
+        // Ignore stray callbacks from unregistered devices
+        atomic_fetch_sub_explicit(&g_in_flight_callbacks, 1, memory_order_acq_rel);
+        return 0;
     }
 
     ATRawFrame frame;
@@ -304,13 +352,17 @@ static int mt_contact_callback(
 
     atomic_store_explicit(&g_consecutive_invalid_frames, 0, memory_order_release);
 
-    // Update lock-free atomic finger snapshot for ClickTap
+    // Update lock-free atomic finger snapshot for ClickTap (excluding resting palms!)
+    bool isMouse = g_slots[matchedSlot].isMagicMouse;
     int32_t activeCount = 0;
     float sumX = 0.0f;
     float sumY = 0.0f;
     for (int32_t i = 0; i < frame.count; i++) {
         int32_t st = frame.touches[i].state;
         if (st == ATTouchStateMakeTouch || st == ATTouchStateTouching) {
+            if (at_bridge_is_palm_sample(&frame.touches[i], isMouse)) {
+                continue;
+            }
             activeCount++;
             sumX += frame.touches[i].normX;
             sumY += frame.touches[i].normY;
@@ -320,9 +372,7 @@ static int mt_contact_callback(
     float cy = activeCount > 0 ? (sumY / (float)activeCount) : 0.5f;
 
     // Update per-slot active finger count so multiple connected trackpads/mice never overwrite each other
-    if (matchedSlot >= 0 && matchedSlot < slotCount) {
-        atomic_store_explicit(&g_slots[matchedSlot].activeFingers, activeCount, memory_order_release);
-    }
+    atomic_store_explicit(&g_slots[matchedSlot].activeFingers, activeCount, memory_order_release);
 
     int32_t maxTrackpad = 0;
     int32_t maxMouse = 0;
@@ -334,22 +384,22 @@ static int mt_contact_callback(
             if (c > maxTrackpad) { maxTrackpad = c; }
         }
     }
-    if (matchedSlot < 0) {
-        if (classify_is_magic_mouse(&matchedInfo)) {
-            maxMouse = activeCount;
-        } else {
-            maxTrackpad = activeCount;
-        }
-    }
 
-    atomic_store_explicit(&g_atomic_active_fingers, activeCount, memory_order_release);
-    atomic_store_explicit(&g_atomic_mouse_fingers, maxMouse, memory_order_release);
-    atomic_store_explicit(&g_atomic_trackpad_fingers, maxTrackpad, memory_order_release);
-    atomic_store_explicit(&g_atomic_last_device_id, matchedInfo.deviceID, memory_order_release);
-    atomic_store_explicit(&g_atomic_last_family_id, matchedInfo.familyID, memory_order_release);
-    atomic_store_explicit(&g_atomic_last_is_built_in, matchedInfo.isBuiltIn, memory_order_release);
-    atomic_store_explicit(&g_atomic_last_centroid_x_bits, float_to_bits(cx), memory_order_release);
-    atomic_store_explicit(&g_atomic_last_centroid_y_bits, float_to_bits(cy), memory_order_release);
+    // Serialized seqlock write section (odd = write in progress, even = stable)
+    os_unfair_lock_lock(&g_snapshot_write_lock);
+    uint32_t seq = atomic_load_explicit(&g_snapshot_seq, memory_order_relaxed);
+    atomic_store_explicit(&g_snapshot_seq, seq + 1u, memory_order_release);
+    atomic_thread_fence(memory_order_seq_cst);
+    atomic_store_explicit(&g_atomic_active_fingers, activeCount, memory_order_relaxed);
+    atomic_store_explicit(&g_atomic_mouse_fingers, maxMouse, memory_order_relaxed);
+    atomic_store_explicit(&g_atomic_trackpad_fingers, maxTrackpad, memory_order_relaxed);
+    atomic_store_explicit(&g_atomic_last_device_id, matchedInfo.deviceID, memory_order_relaxed);
+    atomic_store_explicit(&g_atomic_last_family_id, matchedInfo.familyID, memory_order_relaxed);
+    atomic_store_explicit(&g_atomic_last_is_built_in, matchedInfo.isBuiltIn, memory_order_relaxed);
+    atomic_store_explicit(&g_atomic_last_centroid_x_bits, float_to_bits(cx), memory_order_relaxed);
+    atomic_store_explicit(&g_atomic_last_centroid_y_bits, float_to_bits(cy), memory_order_relaxed);
+    atomic_store_explicit(&g_snapshot_seq, seq + 2u, memory_order_release);
+    os_unfair_lock_unlock(&g_snapshot_write_lock);
 
     ATFrameHandler fh = atomic_load_explicit(&g_frame_handler, memory_order_acquire);
     void *ctx = atomic_load_explicit(&g_handler_context, memory_order_acquire);
@@ -403,9 +453,15 @@ static void stop_devices_locked(void) {
 
     atomic_store_explicit(&g_slot_count, 0, memory_order_release);
     memset(g_slots, 0, sizeof(g_slots));
-    atomic_store_explicit(&g_atomic_active_fingers, 0, memory_order_release);
-    atomic_store_explicit(&g_atomic_trackpad_fingers, 0, memory_order_release);
-    atomic_store_explicit(&g_atomic_mouse_fingers, 0, memory_order_release);
+    os_unfair_lock_lock(&g_snapshot_write_lock);
+    uint32_t seq = atomic_load_explicit(&g_snapshot_seq, memory_order_relaxed);
+    atomic_store_explicit(&g_snapshot_seq, seq + 1u, memory_order_release);
+    atomic_thread_fence(memory_order_seq_cst);
+    atomic_store_explicit(&g_atomic_active_fingers, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_atomic_trackpad_fingers, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_atomic_mouse_fingers, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_snapshot_seq, seq + 2u, memory_order_release);
+    os_unfair_lock_unlock(&g_snapshot_write_lock);
     atomic_store_explicit(&g_consecutive_invalid_frames, 0, memory_order_release);
 }
 
@@ -418,6 +474,11 @@ static ATBridgeStatus start_devices_locked(void) {
     if (!deviceList) {
         atomic_store_explicit(&g_status, ATBridgeStatusNoDevices, memory_order_release);
         return ATBridgeStatusNoDevices;
+    }
+    if (CFGetTypeID(deviceList) != CFArrayGetTypeID()) {
+        CFRelease(deviceList);
+        atomic_store_explicit(&g_status, ATBridgeStatusSanityTripped, memory_order_release);
+        return ATBridgeStatusSanityTripped;
     }
 
     CFIndex count = CFArrayGetCount(deviceList);
@@ -512,6 +573,13 @@ void at_bridge_stop(void) {
     os_unfair_lock_unlock(&g_lifecycle_lock);
 }
 
+void at_bridge_suspend(void) {
+    os_unfair_lock_lock(&g_lifecycle_lock);
+    atomic_store_explicit(&g_status, ATBridgeStatusIdle, memory_order_release);
+    stop_devices_locked();
+    os_unfair_lock_unlock(&g_lifecycle_lock);
+}
+
 ATBridgeStatus at_bridge_reload(void) {
     os_unfair_lock_lock(&g_lifecycle_lock);
     atomic_store_explicit(&g_status, ATBridgeStatusIdle, memory_order_release);
@@ -542,31 +610,48 @@ int32_t at_bridge_copy_devices(ATDeviceInfo *outDevices, int32_t maxCount) {
 }
 
 ATAtomicTouchSnapshot at_bridge_get_atomic_snapshot(void) {
-    ATAtomicTouchSnapshot snap;
-    snap.activeFingers = atomic_load_explicit(&g_atomic_active_fingers, memory_order_acquire);
-    snap.trackpadActiveFingers = atomic_load_explicit(&g_atomic_trackpad_fingers, memory_order_acquire);
-    snap.magicMouseActiveFingers = atomic_load_explicit(&g_atomic_mouse_fingers, memory_order_acquire);
-    snap.lastDeviceID = atomic_load_explicit(&g_atomic_last_device_id, memory_order_acquire);
-    snap.lastFamilyID = atomic_load_explicit(&g_atomic_last_family_id, memory_order_acquire);
-    snap.lastIsBuiltIn = atomic_load_explicit(&g_atomic_last_is_built_in, memory_order_acquire);
-    snap.lastCentroidX = bits_to_float(atomic_load_explicit(&g_atomic_last_centroid_x_bits, memory_order_acquire));
-    snap.lastCentroidY = bits_to_float(atomic_load_explicit(&g_atomic_last_centroid_y_bits, memory_order_acquire));
+    ATAtomicTouchSnapshot snap = {0};
+    for (int attempt = 0; attempt < 32; attempt++) {
+        uint32_t seq1 = atomic_load_explicit(&g_snapshot_seq, memory_order_acquire);
+        if ((seq1 & 1u) != 0u) {
+            sched_yield();
+            continue;
+        }
+        snap.activeFingers = atomic_load_explicit(&g_atomic_active_fingers, memory_order_relaxed);
+        snap.trackpadActiveFingers = atomic_load_explicit(&g_atomic_trackpad_fingers, memory_order_relaxed);
+        snap.magicMouseActiveFingers = atomic_load_explicit(&g_atomic_mouse_fingers, memory_order_relaxed);
+        snap.lastDeviceID = atomic_load_explicit(&g_atomic_last_device_id, memory_order_relaxed);
+        snap.lastFamilyID = atomic_load_explicit(&g_atomic_last_family_id, memory_order_relaxed);
+        snap.lastIsBuiltIn = atomic_load_explicit(&g_atomic_last_is_built_in, memory_order_relaxed);
+        snap.lastCentroidX = bits_to_float(atomic_load_explicit(&g_atomic_last_centroid_x_bits, memory_order_relaxed));
+        snap.lastCentroidY = bits_to_float(atomic_load_explicit(&g_atomic_last_centroid_y_bits, memory_order_relaxed));
+        atomic_thread_fence(memory_order_acquire);
+        uint32_t seq2 = atomic_load_explicit(&g_snapshot_seq, memory_order_acquire);
+        if (seq1 == seq2) {
+            return snap;
+        }
+    }
     return snap;
 }
 
 void at_bridge_record_physical_click(void) {
-    double now = CFAbsoluteTimeGetCurrent();
-    atomic_store_explicit(&g_atomic_last_click_time_bits, double_to_bits(now), memory_order_release);
+    uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (nowNs == 0) {
+        nowNs = 1;
+    }
+    atomic_store_explicit(&g_atomic_last_click_ns, nowNs, memory_order_release);
 }
 
 double at_bridge_seconds_since_last_click(void) {
-    uint64_t bits = atomic_load_explicit(&g_atomic_last_click_time_bits, memory_order_acquire);
-    if (bits == 0) {
+    uint64_t lastNs = atomic_load_explicit(&g_atomic_last_click_ns, memory_order_acquire);
+    if (lastNs == 0) {
         return 1e9;
     }
-    double last = bits_to_double(bits);
-    double diff = CFAbsoluteTimeGetCurrent() - last;
-    return diff >= 0.0 ? diff : 0.0;
+    uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (nowNs <= lastNs) {
+        return 0.0;
+    }
+    return (double)(nowNs - lastNs) / 1e9;
 }
 
 // MARK: - Optional Private CoreDockSendNotification (isolated here)
@@ -579,9 +664,12 @@ static FnCoreDockSendNotification resolve_coredock_fn(void) {
     os_unfair_lock_lock(&g_coredock_lock);
     if (!g_coredock_probed) {
         g_coredock_probed = true;
-        void *handle = dlopen(kApplicationServicesPath, RTLD_LAZY | RTLD_LOCAL);
+        void *handle = dlopen(kApplicationServicesPath, RTLD_NOW | RTLD_LOCAL);
         if (handle) {
             g_coredock_fn = (FnCoreDockSendNotification)dlsym(handle, "CoreDockSendNotification");
+            if (!g_coredock_fn) {
+                dlclose(handle);
+            }
         }
     }
     FnCoreDockSendNotification fn = g_coredock_fn;

@@ -7,6 +7,16 @@ final class AirTouchAppDelegate: NSObject, NSApplicationDelegate {
     let appState = AppState()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Prevent duplicate AirTouch instances from racing on MultitouchSupport, CGEventTap, and config.json
+        if let bundleID = Bundle.main.bundleIdentifier {
+            let myPID = ProcessInfo.processInfo.processIdentifier
+            let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                .filter { $0.processIdentifier != myPID }
+            if !others.isEmpty {
+                NSApp.terminate(nil)
+                return
+            }
+        }
         NSApp.setActivationPolicy(.accessory)
         appState.start()
     }

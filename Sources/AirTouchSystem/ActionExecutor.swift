@@ -1,61 +1,79 @@
 import AirTouchCore
 import AppKit
+import Darwin
 import Foundation
 import os
 
 @MainActor
 public final class ActionExecutor {
     public let windowManager = AXWindowManager()
-    private let shortcutsQueue = DispatchQueue(label: "com.local.airtouch.shortcuts", qos: .utility)
+    // Concurrent queue strictly gated by `shortcutLimiter.maxConcurrentShortcuts` so one slow shortcut
+    // never starves the second concurrency slot.
+    private let shortcutsQueue = DispatchQueue(
+        label: "com.local.airtouch.shortcuts",
+        qos: .utility,
+        attributes: .concurrent
+    )
 
     private struct ShortcutLimiter: Sendable {
         var activeCount: Int = 0
-        var lastLaunchTime: CFAbsoluteTime = 0
+        var lastLaunchUptimeNs: UInt64 = 0
+    }
+
+    private struct ExternalLaunchLimiter: Sendable {
+        var lastLaunchUptimeNs: UInt64 = 0
     }
 
     private let shortcutLimiter = OSAllocatedUnfairLock(initialState: ShortcutLimiter())
+    private let externalLaunchLimiter = OSAllocatedUnfairLock(initialState: ExternalLaunchLimiter())
     nonisolated private static let maxConcurrentShortcuts = 2
-    nonisolated private static let minShortcutIntervalSeconds: CFAbsoluteTime = 0.75
+    nonisolated private static let minShortcutIntervalNs: UInt64 = 750_000_000 // 0.75s monotonic
+    nonisolated private static let minExternalLaunchIntervalNs: UInt64 = 500_000_000 // 0.50s monotonic
     nonisolated private static let shortcutTimeoutSeconds: TimeInterval = 30.0
+    nonisolated private static let shortcutKillGraceSeconds: TimeInterval = 2.0
 
     public init() {}
 
     @discardableResult
     public func execute(_ action: Action, windowGap: Double = 0.0) -> Bool {
         guard action.isValid else { return false }
+        // Never inject actions while Secure Event Input is active (password fields, sudo, Keychain, Touch ID)
+        guard !SecurityContextGuard.isSecureInputActive() else { return false }
 
         switch action {
         case .mouseClick(let kind):
-            EventPoster.postMouseClick(kind)
-            return true
+            return EventPoster.postMouseClick(kind)
 
         case .keyboardShortcut(let keyCode, let modifiers):
-            EventPoster.postKeyboardShortcut(keyCode: keyCode, modifiers: modifiers)
-            return true
+            return EventPoster.postKeyboardShortcut(keyCode: keyCode, modifiers: modifiers)
 
         case .media(let mediaAction):
-            EventPoster.postMediaAction(mediaAction)
-            return true
+            return EventPoster.postMediaAction(mediaAction)
 
         case .desktop(let desktopAction):
             return EventPoster.postDesktopAction(desktopAction)
 
         case .browser(let browserAction):
-            EventPoster.postBrowserAction(browserAction)
-            return true
+            return EventPoster.postBrowserAction(browserAction)
 
         case .window(let windowAction):
             return windowManager.perform(windowAction, gap: windowGap)
 
         case .launchApp(let bundleID):
+            guard allowExternalLaunch() else { return false }
             guard let safeID = Action.validatedBundleID(bundleID),
-                  let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: safeID) else {
+                  let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: safeID),
+                  SecurityContextGuard.isSafeLaunchTarget(bundleID: safeID, appURL: appURL) else {
                 return false
             }
-            NSWorkspace.shared.openApplication(at: appURL, configuration: NSWorkspace.OpenConfiguration())
+            let openConfig = NSWorkspace.OpenConfiguration()
+            openConfig.activates = true
+            openConfig.createsNewApplicationInstance = false
+            NSWorkspace.shared.openApplication(at: appURL, configuration: openConfig)
             return true
 
         case .openURL(let rawURL):
+            guard allowExternalLaunch() else { return false }
             guard let safeURL = Action.validatedURL(from: rawURL) else {
                 return false
             }
@@ -69,45 +87,74 @@ public final class ActionExecutor {
         }
     }
 
+    private func allowExternalLaunch() -> Bool {
+        let nowNs = DispatchTime.now().uptimeNanoseconds
+        return externalLaunchLimiter.withLock { st in
+            if st.lastLaunchUptimeNs > 0 &&
+                nowNs >= st.lastLaunchUptimeNs &&
+                (nowNs - st.lastLaunchUptimeNs) < Self.minExternalLaunchIntervalNs {
+                return false
+            }
+            st.lastLaunchUptimeNs = nowNs
+            return true
+        }
+    }
+
     /// Launches `/usr/bin/shortcuts` directly without any shell, with `--` option terminator,
-    /// concurrency cap (max 2), rate limit (0.75s), and 30s timeout guard.
+    /// root-owned binary verification, monotonic rate limiting (0.75s), concurrency cap (max 2),
+    /// sanitized environment, read-only `/` working directory, and SIGTERM -> SIGKILL timeout escalation.
     @discardableResult
     private func runValidatedShortcut(named safeName: String) -> Bool {
-        let now = CFAbsoluteTimeGetCurrent()
+        let execPath = "/usr/bin/shortcuts"
+        guard SecurityContextGuard.isTrustedSystemBinary(atPath: execPath) else {
+            return false
+        }
+
+        let nowNs = DispatchTime.now().uptimeNanoseconds
         let allowed = shortcutLimiter.withLock { st -> Bool in
             if st.activeCount >= Self.maxConcurrentShortcuts {
                 return false
             }
-            if (now - st.lastLaunchTime) < Self.minShortcutIntervalSeconds {
+            if st.lastLaunchUptimeNs > 0 &&
+                nowNs >= st.lastLaunchUptimeNs &&
+                (nowNs - st.lastLaunchUptimeNs) < Self.minShortcutIntervalNs {
                 return false
             }
             st.activeCount += 1
-            st.lastLaunchTime = now
+            st.lastLaunchUptimeNs = nowNs
             return true
         }
         guard allowed else { return false }
 
-        let sanitizedEnv: [String: String] = [
+        var sanitizedEnv: [String: String] = [
             "HOME": NSHomeDirectory(),
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
             "USER": NSUserName(),
             "LANG": "en_US.UTF-8"
         ]
+        if let privateTmp = SecurityContextGuard.validatedUserPrivateTempDir() {
+            sanitizedEnv["TMPDIR"] = privateTmp
+        }
+        let envSnapshot = sanitizedEnv
         let limiter = self.shortcutLimiter
+
         shortcutsQueue.async {
-            let execURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
-            guard FileManager.default.isExecutableFile(atPath: execURL.path) else {
+            defer {
                 limiter.withLock { st in
                     st.activeCount = max(0, st.activeCount - 1)
                 }
+            }
+
+            let execPath = "/usr/bin/shortcuts"
+            guard SecurityContextGuard.isTrustedSystemBinary(atPath: execPath) else {
                 return
             }
 
             let process = Process()
-            process.executableURL = execURL
+            process.executableURL = URL(fileURLWithPath: execPath)
             process.arguments = ["run", "--", safeName]
-            process.environment = sanitizedEnv
-            process.currentDirectoryURL = URL(fileURLWithPath: "/tmp", isDirectory: true)
+            process.environment = envSnapshot
+            process.currentDirectoryURL = URL(fileURLWithPath: "/", isDirectory: true)
             process.standardInput = FileHandle.nullDevice
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice
@@ -120,13 +167,17 @@ public final class ActionExecutor {
                 if sem.wait(timeout: .now() + Self.shortcutTimeoutSeconds) == .timedOut,
                    process.isRunning {
                     process.terminate()
+                    if sem.wait(timeout: .now() + Self.shortcutKillGraceSeconds) == .timedOut,
+                       process.isRunning {
+                        let pid = process.processIdentifier
+                        if pid > 0 {
+                            _ = kill(pid, SIGKILL)
+                            _ = sem.wait(timeout: .now() + 1.0)
+                        }
+                    }
                 }
             } catch {
-                // Failed to start; fall through to decrement active count
-            }
-
-            limiter.withLock { st in
-                st.activeCount = max(0, st.activeCount - 1)
+                // Failed to start; defer decrements activeCount cleanly
             }
         }
         return true

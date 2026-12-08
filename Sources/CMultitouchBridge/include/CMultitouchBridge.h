@@ -89,8 +89,12 @@ ATBridgeStatus at_bridge_start(
     void * _Nullable context
 );
 
-/// Stops all devices in strict Unregister -> Stop -> Release order.
+/// Stops all devices in strict Unregister -> Stop -> Release order and clears handlers.
 void at_bridge_stop(void);
+
+/// Suspends all devices in strict Unregister -> Stop -> Release order while preserving
+/// registered callbacks/context so `at_bridge_reload()` can cleanly resume after sleep/wake.
+void at_bridge_suspend(void);
 
 /// Reloads the device list (e.g. after wake from sleep or Bluetooth connect/disconnect).
 ATBridgeStatus at_bridge_reload(void);
@@ -102,8 +106,21 @@ ATBridgeStatus at_bridge_get_status(void);
 /// Returns number of devices written.
 int32_t at_bridge_copy_devices(ATDeviceInfo * _Nullable outDevices, int32_t maxCount);
 
-/// Lock-free atomic snapshot of active finger counts for ClickTap.
+typedef struct {
+    bool enabled;
+    float maxMajorAxis;
+    float maxMinorAxis;
+    float edgeExclusionWidth;
+} ATPalmFilterParams;
+
+/// Lock-free atomic snapshot of palm-filtered active finger counts for ClickTap.
 ATAtomicTouchSnapshot at_bridge_get_atomic_snapshot(void);
+
+/// Updates lock-free palm rejection thresholds used for ClickTap's active finger count.
+void at_bridge_set_palm_filter(ATPalmFilterParams params);
+
+/// Pure helper returning true if a touch sample is rejected as a resting palm under current params.
+bool at_bridge_is_palm_sample(const ATTouchSample * _Nullable sample, bool isMagicMouse);
 
 /// Records a physical mouse click timestamp atomically (called synchronously from ClickTap).
 void at_bridge_record_physical_click(void);

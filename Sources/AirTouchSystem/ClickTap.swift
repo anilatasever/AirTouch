@@ -15,14 +15,40 @@ public enum ClickTapStatus: Sendable, Equatable {
 /// Tracks `suppressedLeftDown`/`suppressedRightDown` so matching `mouseUp` is always suppressed too (zero orphan mouseUp).
 /// Automatically re-enables ONLY on `.tapDisabledByTimeout` (never overrides `.tapDisabledByUserInput`).
 public final class ClickTapManager: @unchecked Sendable {
-    public typealias PhysicalClickNotifier = @Sendable (DeviceKind) -> Void
+    public typealias PhysicalClickNotifier = @Sendable (DeviceKind, UInt64) -> Void
     public typealias ClickRuleHandler = @Sendable (GestureTrigger) -> Bool
     public typealias StatusObserver = @Sendable (ClickTapStatus) -> Void
+
+    /// Stack-owned weak-reference box inside `runEventTapLoop` so C event tap callbacks can NEVER
+    /// dereference a freed `ClickTapManager` across `stop()` / `deinit`.
+    private final class TapCallbackBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private weak var manager: ClickTapManager?
+
+        init(manager: ClickTapManager) {
+            self.manager = manager
+        }
+
+        func invalidate() {
+            lock.lock()
+            manager = nil
+            lock.unlock()
+        }
+
+        func currentManager() -> ClickTapManager? {
+            lock.lock()
+            defer { lock.unlock() }
+            return manager
+        }
+    }
 
     private struct RuntimeState: @unchecked Sendable {
         var thread: Thread?
         var runLoop: CFRunLoop?
         var machPort: CFMachPort?
+        var finishedSem: DispatchSemaphore?
+        var callbackBox: TapCallbackBox?
+        var stopping: Bool = false
         var status: ClickTapStatus = .stopped
     }
 
@@ -62,18 +88,24 @@ public final class ClickTapManager: @unchecked Sendable {
         }
 
         let readySem = DispatchSemaphore(value: 0)
+        let finishedSem = DispatchSemaphore(value: 0)
+        let box = TapCallbackBox(manager: self)
         let thread = Thread { [weak self] in
+            defer { finishedSem.signal() }
             guard let self else {
                 readySem.signal()
                 return
             }
-            self.runEventTapLoop(readySemaphore: readySem)
+            self.runEventTapLoop(readySemaphore: readySem, callbackBox: box)
         }
         thread.name = "com.local.airtouch.clicktap"
         thread.qualityOfService = .userInteractive
 
         lock.lock()
+        state.stopping = false
         state.thread = thread
+        state.finishedSem = finishedSem
+        state.callbackBox = box
         lock.unlock()
         thread.start()
         _ = readySem.wait(timeout: .now() + .seconds(2))
@@ -81,15 +113,21 @@ public final class ClickTapManager: @unchecked Sendable {
 
     public func stop() {
         lock.lock()
+        state.stopping = true
         let rl = state.runLoop
         let port = state.machPort
         let thread = state.thread
+        let finishedSem = state.finishedSem
+        let box = state.callbackBox
         state.runLoop = nil
         state.machPort = nil
         state.thread = nil
+        state.finishedSem = nil
+        state.callbackBox = nil
         state.status = .stopped
         lock.unlock()
 
+        box?.invalidate()
         if let port {
             CGEvent.tapEnable(tap: port, enable: false)
             CFMachPortInvalidate(port)
@@ -97,12 +135,8 @@ public final class ClickTapManager: @unchecked Sendable {
         if let rl {
             CFRunLoopStop(rl)
         }
-        if let thread, thread != Thread.current {
-            var waited = 0
-            while !thread.isFinished && waited < 200 {
-                Thread.sleep(forTimeInterval: 0.005)
-                waited += 1
-            }
+        if let finishedSem, let thread, thread != Thread.current {
+            _ = finishedSem.wait(timeout: .now() + .seconds(2))
         }
     }
 
@@ -117,7 +151,7 @@ public final class ClickTapManager: @unchecked Sendable {
         onStatusChange(status)
     }
 
-    private func runEventTapLoop(readySemaphore: DispatchSemaphore) {
+    private func runEventTapLoop(readySemaphore: DispatchSemaphore, callbackBox: TapCallbackBox) {
         // Strictly mouse button events ONLY — zero keyboard events!
         let mask: CGEventMask =
             (1 << CGEventType.leftMouseDown.rawValue) |
@@ -125,10 +159,13 @@ public final class ClickTapManager: @unchecked Sendable {
             (1 << CGEventType.rightMouseDown.rawValue) |
             (1 << CGEventType.rightMouseUp.rawValue)
 
-        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        let refcon = Unmanaged.passUnretained(callbackBox).toOpaque()
         let callback: CGEventTapCallBack = { _, type, event, userInfo in
             guard let userInfo else { return Unmanaged.passUnretained(event) }
-            let manager = Unmanaged<ClickTapManager>.fromOpaque(userInfo).takeUnretainedValue()
+            let box = Unmanaged<TapCallbackBox>.fromOpaque(userInfo).takeUnretainedValue()
+            guard let manager = box.currentManager() else {
+                return Unmanaged.passUnretained(event)
+            }
             return manager.handleEvent(type: type, event: event)
         }
 
@@ -154,22 +191,37 @@ public final class ClickTapManager: @unchecked Sendable {
         suppressedLeftDown = false
         suppressedRightDown = false
 
+        // Guard against stop() racing before runLoop/machPort publication
         lock.lock()
-        state.runLoop = currentRL
-        state.machPort = tap
-        state.status = .running
+        let alreadyStopping = state.stopping
+        if !alreadyStopping {
+            state.runLoop = currentRL
+            state.machPort = tap
+            state.status = .running
+        }
         lock.unlock()
+
+        if alreadyStopping {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
+            activeMachPortOnThread = nil
+            readySemaphore.signal()
+            return
+        }
+
         onStatusChange(.running)
         readySemaphore.signal()
 
         CFRunLoopRun()
 
-        // Clean teardown on exit
+        // Clean teardown on exit (callbackBox remains alive on stack until AFTER invalidation)
         CGEvent.tapEnable(tap: tap, enable: false)
         CFMachPortInvalidate(tap)
+        callbackBox.invalidate()
         activeMachPortOnThread = nil
         suppressedLeftDown = false
         suppressedRightDown = false
+        withExtendedLifetime(callbackBox) {}
     }
 
     private func handleEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
@@ -201,9 +253,9 @@ public final class ClickTapManager: @unchecked Sendable {
                 surfaceWidth: 0,
                 surfaceHeight: 0
             )
-            onPhysicalClick(deviceKind)
+            onPhysicalClick(deviceKind, snap.lastDeviceID)
 
-            // 3, 4, or 5 finger physical click on trackpad
+            // 3, 4, or 5 palm-filtered finger physical click on trackpad
             let tpFingers = Int(snap.trackpadActiveFingers)
             if tpFingers >= 3 && tpFingers <= 5 {
                 let trigger = GestureTrigger.trackpadClick(fingers: tpFingers)
@@ -230,7 +282,7 @@ public final class ClickTapManager: @unchecked Sendable {
                 surfaceWidth: 0,
                 surfaceHeight: 0
             )
-            onPhysicalClick(deviceKind)
+            onPhysicalClick(deviceKind, snap.lastDeviceID)
 
             let tpFingers = Int(snap.trackpadActiveFingers)
             if tpFingers >= 3 && tpFingers <= 5 {

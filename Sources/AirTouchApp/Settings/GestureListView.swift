@@ -6,6 +6,7 @@ import SwiftUI
 private final class GestureListModel: ObservableObject {
     @Published var filterDevice: DeviceKind? = nil
     @Published var editingRule: GestureRule? = nil
+    @Published var pendingConfirmRule: GestureRule? = nil
     @Published var isCreatingNew = false
 }
 
@@ -86,6 +87,30 @@ struct GestureListView: View {
                 }
             }
         }
+        .alert(
+            L10n.tr("confirm.title"),
+            isPresented: Binding(
+                get: { model.pendingConfirmRule != nil },
+                set: { if !$0 { model.pendingConfirmRule = nil } }
+            ),
+            presenting: model.pendingConfirmRule
+        ) { rule in
+            Button(L10n.tr("common.cancel"), role: .cancel) {
+                model.pendingConfirmRule = nil
+            }
+            Button(L10n.tr("common.confirmEnable")) {
+                var updated = appState.config
+                if let idx = updated.rules.firstIndex(where: { $0.id == rule.id }) {
+                    updated.rules[idx].requiresManualConfirmation = false
+                    updated.rules[idx].isEnabled = true
+                    appState.saveConfig(updated)
+                }
+                model.pendingConfirmRule = nil
+            }
+        } message: { rule in
+            let target = rule.action.confirmationTargetDescription ?? L10n.label(for: rule.action)
+            Text(L10n.format("confirm.message", rule.name, target))
+        }
     }
 
     @ViewBuilder
@@ -96,19 +121,16 @@ struct GestureListView: View {
             Toggle("", isOn: Binding(
                 get: { rule.isEnabled && !rule.requiresManualConfirmation && conflict.severity != .locked },
                 set: { newVal in
-                    guard conflict.severity != .locked else { return }
+                    guard conflict.severity != .locked, !rule.requiresManualConfirmation else { return }
                     var updated = appState.config
                     if let idx = updated.rules.firstIndex(where: { $0.id == rule.id }) {
                         updated.rules[idx].isEnabled = newVal
-                        if newVal {
-                            updated.rules[idx].requiresManualConfirmation = false
-                        }
                         appState.saveConfig(updated)
                     }
                 }
             ))
             .labelsHidden()
-            .disabled(conflict.severity == .locked)
+            .disabled(conflict.severity == .locked || rule.requiresManualConfirmation)
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
@@ -123,12 +145,7 @@ struct GestureListView: View {
                     }
                     if rule.requiresManualConfirmation {
                         Button(L10n.tr("common.confirmEnable")) {
-                            var updated = appState.config
-                            if let idx = updated.rules.firstIndex(where: { $0.id == rule.id }) {
-                                updated.rules[idx].requiresManualConfirmation = false
-                                updated.rules[idx].isEnabled = true
-                                appState.saveConfig(updated)
-                            }
+                            model.pendingConfirmRule = rule
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.mini)

@@ -7,6 +7,7 @@ import SwiftUI
 private final class ShortcutRecorderModel: ObservableObject {
     @Published var isRecording = false
     nonisolated(unsafe) private var monitor: Any?
+    nonisolated(unsafe) private var resignObserver: NSObjectProtocol?
 
     private static let standaloneModifierKeyCodes: Set<UInt16> = [
         54, 55, 56, 57, 58, 59, 60, 61, 62, 63
@@ -20,6 +21,15 @@ private final class ShortcutRecorderModel: ObservableObject {
     func start(onCapture: @escaping @MainActor (UInt16, KeyModifiers) -> Void) {
         stop()
         isRecording = true
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.stop()
+            }
+        }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
             let code = event.keyCode
@@ -55,12 +65,19 @@ private final class ShortcutRecorderModel: ObservableObject {
             NSEvent.removeMonitor(m)
         }
         monitor = nil
+        if let obs = resignObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        resignObserver = nil
         isRecording = false
     }
 
     deinit {
         if let m = monitor {
             NSEvent.removeMonitor(m)
+        }
+        if let obs = resignObserver {
+            NotificationCenter.default.removeObserver(obs)
         }
     }
 }

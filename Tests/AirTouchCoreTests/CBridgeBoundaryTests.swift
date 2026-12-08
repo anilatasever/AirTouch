@@ -95,4 +95,36 @@ struct CBridgeBoundaryTests {
         #expect(!at_coredock_send_notification(""))
         #expect(!at_coredock_send_notification("com.apple.evil.command"))
     }
+
+    @Test("C bridge palm filter excludes oversized and lower-edge palms from ClickTap finger counts")
+    func cBridgePalmFilterExcludesPalms() {
+        at_bridge_set_palm_filter(
+            ATPalmFilterParams(enabled: true, maxMajorAxis: 22.0, maxMinorAxis: 16.0, edgeExclusionWidth: 0.06)
+        )
+
+        var fingertip = ATTouchSample(
+            identifier: 1, state: 4, normX: 0.5, normY: 0.5, velX: 0, velY: 0,
+            majorAxis: 8.5, minorAxis: 7.0, angle: 0, totalPressure: 1.0
+        )
+        #expect(!at_bridge_is_palm_sample(&fingertip, false))
+
+        var oversizedPalm = fingertip
+        oversizedPalm.majorAxis = 28.0
+        #expect(at_bridge_is_palm_sample(&oversizedPalm, false))
+        #expect(at_bridge_is_palm_sample(&oversizedPalm, true))
+
+        var edgePalm = fingertip
+        edgePalm.normX = 0.03
+        edgePalm.normY = 0.20
+        edgePalm.majorAxis = 16.0 // > 22.0 * 0.62
+        #expect(at_bridge_is_palm_sample(&edgePalm, false))
+        // Magic Mouse skips trackpad side-edge strip check
+        #expect(!at_bridge_is_palm_sample(&edgePalm, true))
+
+        // Invalid out-of-range params must be ignored cleanly
+        at_bridge_set_palm_filter(
+            ATPalmFilterParams(enabled: false, maxMajorAxis: .nan, maxMinorAxis: 16.0, edgeExclusionWidth: 0.06)
+        )
+        #expect(at_bridge_is_palm_sample(&oversizedPalm, false))
+    }
 }

@@ -129,6 +129,9 @@ public struct AirTouchConfig: Codable, Sendable, Equatable {
             if !rule.isValid {
                 throw ConfigError.invalidRule(index: idx)
             }
+            if rule.isEnabled && rule.requiresManualConfirmation {
+                throw ConfigError.invalidRule(index: idx)
+            }
             if !seenIDs.insert(rule.id).inserted {
                 throw ConfigError.duplicateRuleID(rule.id)
             }
@@ -201,12 +204,112 @@ public enum ConfigStore {
             .appendingPathComponent("config.json", isDirectory: false)
     }
 
-    public static func decodeStrict(from data: Data) throws -> AirTouchConfig {
+    public static let maxJSONNestingDepth = 16
+
+    private static let allowedTriggerPayloadKeys: [String: Set<String>] = [
+        "trackpadTap": ["fingers"],
+        "trackpadClick": ["fingers"],
+        "trackpadTipTap": ["restingFingers", "side"],
+        "trackpadPinch": ["fingers", "direction"],
+        "trackpadHold": ["fingers"],
+        "trackpadSwipe": ["fingers", "direction"],
+        "trackpadCornerTap": ["corner", "fingers"],
+        "magicMouseTap": ["fingers"],
+        "magicMouseMiddleTap": [],
+        "magicMouseTipTap": ["side"],
+        "magicMouseSwipe": ["direction"]
+    ]
+
+    private static let allowedActionPayloadKeys: [String: Set<String>] = [
+        "mouseClick": ["_0"],
+        "keyboardShortcut": ["keyCode", "modifiers"],
+        "media": ["_0"],
+        "desktop": ["_0"],
+        "browser": ["_0"],
+        "window": ["_0"],
+        "launchApp": ["bundleID"],
+        "openURL": ["_0"],
+        "runShortcut": ["name"]
+    ]
+
+    private static func validateJSONStructureBounds(_ data: Data) throws {
+        guard !data.isEmpty else {
+            throw ConfigError.decodingFailed("Empty JSON payload")
+        }
         guard data.count <= AirTouchConfig.maxFileBytes else {
             throw ConfigError.fileTooLarge(data.count)
         }
+        var inString = false
+        var escaped = false
+        var depth = 0
+        for byte in data {
+            if byte == 0x00 {
+                throw ConfigError.decodingFailed("NUL byte in JSON payload")
+            }
+            if inString {
+                if escaped {
+                    escaped = false
+                } else if byte == 0x5C { // '\'
+                    escaped = true
+                } else if byte == 0x22 { // '"'
+                    inString = false
+                }
+            } else {
+                if byte == 0x22 {
+                    inString = true
+                } else if byte == 0x7B || byte == 0x5B { // '{' or '['
+                    depth += 1
+                    if depth > maxJSONNestingDepth {
+                        throw ConfigError.decodingFailed("JSON nesting depth exceeds maximum (\(maxJSONNestingDepth))")
+                    }
+                } else if byte == 0x7D || byte == 0x5D { // '}' or ']'
+                    depth -= 1
+                    if depth < 0 {
+                        throw ConfigError.decodingFailed("Unbalanced JSON delimiters")
+                    }
+                }
+            }
+        }
+        if inString || depth != 0 {
+            throw ConfigError.decodingFailed("Malformed or truncated JSON structure")
+        }
+        guard String(data: data, encoding: .utf8) != nil else {
+            throw ConfigError.decodingFailed("Invalid UTF-8 encoding")
+        }
+    }
 
-        // Strict top-level unknown-key check
+    private static func validateEnumPayloadDict(
+        _ rawValue: Any?,
+        section: String,
+        allowedCases: [String: Set<String>]
+    ) throws {
+        guard let dict = rawValue as? [String: Any] else { return }
+        let unknownCases = Set(dict.keys).subtracting(allowedCases.keys)
+        if !unknownCases.isEmpty {
+            throw ConfigError.unknownNestedKeys(section: section, keys: unknownCases.sorted())
+        }
+        guard dict.count == 1, let (caseKey, payload) = dict.first,
+              let allowedFields = allowedCases[caseKey] else {
+            throw ConfigError.decodingFailed("Invalid enum object at \(section)")
+        }
+        if let payloadDict = payload as? [String: Any] {
+            let unknownFields = Set(payloadDict.keys).subtracting(allowedFields)
+            if !unknownFields.isEmpty {
+                throw ConfigError.unknownNestedKeys(section: "\(section).\(caseKey)", keys: unknownFields.sorted())
+            }
+            if caseKey == "keyboardShortcut", let modDict = payloadDict["modifiers"] as? [String: Any] {
+                let extraMods = Set(modDict.keys).subtracting(["rawValue"])
+                if !extraMods.isEmpty {
+                    throw ConfigError.unknownNestedKeys(section: "\(section).keyboardShortcut.modifiers", keys: extraMods.sorted())
+                }
+            }
+        }
+    }
+
+    public static func decodeStrict(from data: Data) throws -> AirTouchConfig {
+        try validateJSONStructureBounds(data)
+
+        // Strict top-level and recursive nested unknown-key validation
         let rawObj: Any
         do {
             rawObj = try JSONSerialization.jsonObject(with: data, options: [])
@@ -239,6 +342,16 @@ public enum ConfigStore {
                     if !extra.isEmpty {
                         throw ConfigError.unknownNestedKeys(section: "rules[\(idx)]", keys: extra.sorted())
                     }
+                    try validateEnumPayloadDict(
+                        rDict["trigger"],
+                        section: "rules[\(idx)].trigger",
+                        allowedCases: allowedTriggerPayloadKeys
+                    )
+                    try validateEnumPayloadDict(
+                        rDict["action"],
+                        section: "rules[\(idx)].action",
+                        allowedCases: allowedActionPayloadKeys
+                    )
                 }
             }
         }
@@ -256,11 +369,13 @@ public enum ConfigStore {
     }
 
     /// Imports an untrusted external JSON profile:
-    /// runs full strict validation and disables all Shortcuts execution rules until user confirms.
+    /// runs full strict validation, resets `launchAtLogin`, and disables all external-execution rules
+    /// (Shortcuts, Open URL, Launch App) until the user explicitly reviews and confirms them.
     public static func importData(_ data: Data) throws -> AirTouchConfig {
         var config = try decodeStrict(from: data)
+        config.launchAtLogin = false
         for i in config.rules.indices {
-            if config.rules[i].action.isShortcutExecution {
+            if config.rules[i].action.requiresImportConfirmation {
                 config.rules[i].isEnabled = false
                 config.rules[i].requiresManualConfirmation = true
             }
@@ -268,10 +383,10 @@ public enum ConfigStore {
         return config
     }
 
-    /// Imports an untrusted external JSON file safely (`O_NOFOLLOW | O_NONBLOCK | S_ISREG`, <= 1 MB)
-    /// without pre-loading huge files or hanging on FIFOs, and locks all Shortcuts rules.
+    /// Imports an untrusted external JSON file safely (`O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`, <= 1 MB)
+    /// without pre-loading huge files or hanging on FIFOs, and locks external-execution rules.
     public static func importFile(from url: URL) throws -> AirTouchConfig {
-        guard let data = try readBoundedRegularFile(from: url, allowMissing: false) else {
+        guard let data = try readBoundedRegularFile(from: url, allowMissing: false, strictOwnership: false) else {
             throw ConfigError.ioFailed("Selected file does not exist")
         }
         return try importData(data)
@@ -293,22 +408,68 @@ public enum ConfigStore {
         return data
     }
 
-    /// Loads config safely without following symlinks (`O_NOFOLLOW`), blocking on FIFOs (`O_NONBLOCK` + `S_ISREG`),
-    /// or trusting files owned by another UID.
+    /// Loads config safely without following symlinks (`O_DIRECTORY | O_NOFOLLOW`), blocking on FIFOs,
+    /// trusting group/world-writable files, or trusting files/dirs owned by another UID.
     public static func load(from url: URL = defaultConfigURL) throws -> AirTouchConfig {
-        guard let data = try readBoundedRegularFile(from: url, allowMissing: true) else {
+        guard let data = try readBoundedRegularFile(from: url, allowMissing: true, strictOwnership: true) else {
             return .defaultConfig()
         }
         return try decodeStrict(from: data)
     }
 
-    /// Writes config atomically with strict 0600 permissions and anti-symlink parent directory verification.
+    /// Writes config atomically via descriptor-relative (`openat`/`renameat`) syscalls with strict 0600 permissions
+    /// and anti-symlink/anti-TOCTOU parent directory verification.
     public static func save(_ config: AirTouchConfig, to url: URL = defaultConfigURL) throws {
         try writeAtomic0600(config, to: url, tightenParentDirPermissions: true)
     }
 
-    private static func readBoundedRegularFile(from url: URL, allowMissing: Bool) throws -> Data? {
-        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+    private static func validatedFileName(from url: URL) throws -> (dirPath: String, fileName: String) {
+        let fileName = url.lastPathComponent
+        guard !fileName.isEmpty,
+              fileName != ".",
+              fileName != "..",
+              !fileName.contains("/"),
+              !fileName.contains("\0") else {
+            throw ConfigError.unsafeFileType
+        }
+        let dirPath = url.deletingLastPathComponent().path
+        guard !dirPath.isEmpty, !dirPath.contains("\0") else {
+            throw ConfigError.unsafeFileType
+        }
+        return (dirPath, fileName)
+    }
+
+    private static func readBoundedRegularFile(
+        from url: URL,
+        allowMissing: Bool,
+        strictOwnership: Bool
+    ) throws -> Data? {
+        let (dirPath, fileName) = try validatedFileName(from: url)
+
+        let dirFD = open(dirPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        if dirFD < 0 {
+            if errno == ENOENT && allowMissing {
+                return nil
+            }
+            if errno == ELOOP || errno == ENOTDIR {
+                throw ConfigError.unsafeFileType
+            }
+            throw ConfigError.ioFailed("Failed opening config directory (errno \(errno))")
+        }
+        defer { close(dirFD) }
+
+        var dirStat = stat()
+        guard fstat(dirFD, &dirStat) == 0 else {
+            throw ConfigError.ioFailed("fstat failed on config dir (errno \(errno))")
+        }
+        guard (dirStat.st_mode & S_IFMT) == S_IFDIR else {
+            throw ConfigError.unsafeFileType
+        }
+        if strictOwnership && dirStat.st_uid != geteuid() {
+            throw ConfigError.unsafeFileType
+        }
+
+        let fd = openat(dirFD, fileName, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         if fd < 0 {
             if errno == ENOENT && allowMissing {
                 return nil
@@ -328,6 +489,9 @@ public enum ConfigStore {
             throw ConfigError.unsafeFileType
         }
         guard st.st_uid == geteuid() else {
+            throw ConfigError.unsafeFileType
+        }
+        if strictOwnership && (st.st_mode & 0o022) != 0 {
             throw ConfigError.unsafeFileType
         }
         guard st.st_size >= 0, st.st_size <= off_t(AirTouchConfig.maxFileBytes) else {
@@ -364,37 +528,61 @@ public enum ConfigStore {
         tightenParentDirPermissions: Bool
     ) throws {
         let data = try encode(config)
-        let dir = url.deletingLastPathComponent()
+        let (dirPath, fileName) = try validatedFileName(from: url)
+        let dirURL = url.deletingLastPathComponent()
         let fm = FileManager.default
 
-        var dirStat = stat()
-        if lstat(dir.path, &dirStat) != 0 {
-            guard errno == ENOENT else {
-                throw ConfigError.ioFailed("lstat failed on config dir (errno \(errno))")
+        // Open parent directory with O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC to eliminate TOCTOU races
+        var dirFD = open(dirPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        if dirFD < 0 {
+            if errno == ELOOP || errno == ENOTDIR {
+                throw ConfigError.unsafeFileType
             }
-            try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            guard lstat(dir.path, &dirStat) == 0 else {
-                throw ConfigError.ioFailed("lstat failed after creating config dir")
+            guard errno == ENOENT else {
+                throw ConfigError.ioFailed("open failed on config dir (errno \(errno))")
+            }
+            try fm.createDirectory(at: dirURL, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            dirFD = open(dirPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            if dirFD < 0 {
+                if errno == ELOOP || errno == ENOTDIR {
+                    throw ConfigError.unsafeFileType
+                }
+                throw ConfigError.ioFailed("open failed after creating config dir (errno \(errno))")
             }
         }
-        // Refuse symlinked parent directory or directory owned by a different user (except root /tmp in tests)
+        defer { close(dirFD) }
+
+        var dirStat = stat()
+        guard fstat(dirFD, &dirStat) == 0 else {
+            throw ConfigError.ioFailed("fstat failed on config dir (errno \(errno))")
+        }
         guard (dirStat.st_mode & S_IFMT) == S_IFDIR else {
             throw ConfigError.unsafeFileType
         }
-        if tightenParentDirPermissions && dirStat.st_uid == geteuid() {
-            _ = chmod(dir.path, 0o700)
-        }
-
-        // Refuse overwriting a symlink at destination path
-        var dstStat = stat()
-        if lstat(url.path, &dstStat) == 0 {
-            guard (dstStat.st_mode & S_IFMT) == S_IFREG else {
+        if tightenParentDirPermissions {
+            guard dirStat.st_uid == geteuid() else {
                 throw ConfigError.unsafeFileType
+            }
+            guard fchmod(dirFD, 0o700) == 0 else {
+                throw ConfigError.ioFailed("fchmod failed on config dir (errno \(errno))")
             }
         }
 
-        let tempURL = dir.appendingPathComponent(".config.\(UUID().uuidString).tmp")
-        let fd = open(tempURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        // Refuse overwriting a symlink, FIFO, or foreign-owned file at destination
+        var dstStat = stat()
+        if fstatat(dirFD, fileName, &dstStat, AT_SYMLINK_NOFOLLOW) == 0 {
+            guard (dstStat.st_mode & S_IFMT) == S_IFREG else {
+                throw ConfigError.unsafeFileType
+            }
+            if tightenParentDirPermissions && dstStat.st_uid != geteuid() {
+                throw ConfigError.unsafeFileType
+            }
+        } else if errno != ENOENT {
+            throw ConfigError.ioFailed("fstatat failed on config target (errno \(errno))")
+        }
+
+        let tempName = ".config.\(UUID().uuidString).tmp"
+        let fd = openat(dirFD, tempName, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard fd >= 0 else {
             throw ConfigError.ioFailed("Failed to create temp config file (errno \(errno))")
         }
@@ -423,14 +611,15 @@ public enum ConfigStore {
         close(fd)
 
         guard writeOK && syncOK && chmodOK else {
-            unlink(tempURL.path)
+            unlinkat(dirFD, tempName, 0)
             throw ConfigError.ioFailed("Failed writing/syncing temp config file")
         }
 
-        guard rename(tempURL.path, url.path) == 0 else {
+        guard renameat(dirFD, tempName, dirFD, fileName) == 0 else {
             let err = errno
-            unlink(tempURL.path)
-            throw ConfigError.ioFailed("Atomic rename failed (errno \(err))")
+            unlinkat(dirFD, tempName, 0)
+            throw ConfigError.ioFailed("Atomic renameat failed (errno \(err))")
         }
+        _ = fsync(dirFD)
     }
 }

@@ -18,7 +18,9 @@ public struct FrontmostAppSnapshot: Sendable, Equatable {
 /// Event-driven frontmost application tracker (zero polling).
 public final class FrontmostAppMonitor: @unchecked Sendable {
     private let lock = NSLock()
+    private let probeQueue = DispatchQueue(label: "com.local.airtouch.fullscreenprobe", qos: .utility)
     private var snapshot: FrontmostAppSnapshot
+    private var cachedFullScreen: Bool = false
     private var observerToken: NSObjectProtocol?
 
     public init() {
@@ -47,14 +49,17 @@ public final class FrontmostAppMonitor: @unchecked Sendable {
             self.lock.lock()
             self.snapshot = updated
             self.lock.unlock()
+            self.refreshFullScreenAsync(for: updated.processID)
         }
         lock.lock()
         let old = observerToken
         observerToken = token
+        let initialPID = snapshot.processID
         lock.unlock()
         if let old {
             NSWorkspace.shared.notificationCenter.removeObserver(old)
         }
+        refreshFullScreenAsync(for: initialPID)
     }
 
     public func stop() {
@@ -73,21 +78,48 @@ public final class FrontmostAppMonitor: @unchecked Sendable {
         return snapshot
     }
 
+    /// Lock-only non-blocking fullscreen state read (safe inside CGEventTap callbacks without AX/WindowServer IPC).
+    public func cachedFullScreenState() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cachedFullScreen
+    }
+
+    public func updateCachedFullScreen(_ value: Bool) {
+        lock.lock()
+        cachedFullScreen = value
+        lock.unlock()
+    }
+
+    public func refreshFullScreenAsync(for pid: pid_t) {
+        probeQueue.async { [weak self] in
+            guard let self else { return }
+            let fs = Self.isFrontmostAppFullScreen(pid: pid)
+            self.lock.lock()
+            if self.snapshot.processID == pid {
+                self.cachedFullScreen = fs
+            }
+            self.lock.unlock()
+        }
+    }
+
     /// Detects whether the frontmost application is currently in fullscreen mode
     /// using Accessibility (`AXFullScreen`) with a fallback to CGWindowList bounds
     /// (requires NO Screen Recording permission — only bounds & owner PID are inspected).
     public static func isFrontmostAppFullScreen(pid: pid_t) -> Bool {
         guard pid > 0 else { return false }
 
-        // 1. Fast path via Accessibility AXFullScreen attribute (with strict CFGetTypeID verification)
+        // 1. Fast path via Accessibility AXFullScreen attribute (per-element 0.5s timeout & strict CFGetTypeID)
         if AXIsProcessTrusted() {
             let appElem = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(appElem, 0.50)
             var focusedWindowRef: CFTypeRef?
             let err = AXUIElementCopyAttributeValue(appElem, "AXFocusedWindow" as CFString, &focusedWindowRef)
             if err == .success,
                let windowObj = focusedWindowRef,
                CFGetTypeID(windowObj) == AXUIElementGetTypeID() {
                 let winElem = unsafeDowncast(windowObj as AnyObject, to: AXUIElement.self)
+                AXUIElementSetMessagingTimeout(winElem, 0.50)
                 var fsRef: CFTypeRef?
                 if AXUIElementCopyAttributeValue(winElem, "AXFullScreen" as CFString, &fsRef) == .success,
                    let fsObj = fsRef,

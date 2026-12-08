@@ -9,9 +9,33 @@ public final class DeviceMonitor: @unchecked Sendable {
     public typealias ReloadHandler = @Sendable () -> Void
     public typealias SleepHandler = @Sendable () -> Void
 
+    /// Retained heap box passed to IOKit's C callback so a racing callback can never dereference
+    /// a freed `DeviceMonitor` (eliminates use-after-free across `stop()` / `deinit`).
+    private final class IOKitCallbackBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private weak var monitor: DeviceMonitor?
+
+        init(monitor: DeviceMonitor) {
+            self.monitor = monitor
+        }
+
+        func invalidate() {
+            lock.lock()
+            monitor = nil
+            lock.unlock()
+        }
+
+        func currentMonitor() -> DeviceMonitor? {
+            lock.lock()
+            defer { lock.unlock() }
+            return monitor
+        }
+    }
+
     private let onReloadNeeded: ReloadHandler
     private let onWillSleep: SleepHandler
     private let queue = DispatchQueue(label: "com.local.airtouch.devicemonitor", qos: .utility)
+    private let queueSpecificKey = DispatchSpecificKey<UInt8>()
 
     private struct State: @unchecked Sendable {
         var wakeObserver: NSObjectProtocol?
@@ -19,6 +43,7 @@ public final class DeviceMonitor: @unchecked Sendable {
         var notifyPort: IONotificationPortRef?
         var addedIterator: io_iterator_t = 0
         var removedIterator: io_iterator_t = 0
+        var callbackBox: Unmanaged<IOKitCallbackBox>?
         var pendingReloadWork: DispatchWorkItem?
         var isRunning = false
     }
@@ -32,6 +57,7 @@ public final class DeviceMonitor: @unchecked Sendable {
     ) {
         self.onWillSleep = onWillSleep
         self.onReloadNeeded = onReloadNeeded
+        self.queue.setSpecific(key: queueSpecificKey, value: 1)
     }
 
     public func start() {
@@ -58,10 +84,13 @@ public final class DeviceMonitor: @unchecked Sendable {
         let port = IONotificationPortCreate(kIOMainPortDefault)
         var addedIter: io_iterator_t = 0
         var removedIter: io_iterator_t = 0
+        var retainedBox: Unmanaged<IOKitCallbackBox>?
 
         if let port {
             IONotificationPortSetDispatchQueue(port, queue)
-            let refcon = Unmanaged.passUnretained(self).toOpaque()
+            let box = Unmanaged.passRetained(IOKitCallbackBox(monitor: self))
+            retainedBox = box
+            let refcon = box.toOpaque()
 
             let matchCallback: IOServiceMatchingCallback = { userInfo, iterator in
                 var drained = false
@@ -70,8 +99,8 @@ public final class DeviceMonitor: @unchecked Sendable {
                     drained = true
                 }
                 if drained, let userInfo {
-                    let monitor = Unmanaged<DeviceMonitor>.fromOpaque(userInfo).takeUnretainedValue()
-                    monitor.scheduleReload(delay: 0.40)
+                    let cbBox = Unmanaged<IOKitCallbackBox>.fromOpaque(userInfo).takeUnretainedValue()
+                    cbBox.currentMonitor()?.scheduleReload(delay: 0.40)
                 }
             }
 
@@ -115,6 +144,7 @@ public final class DeviceMonitor: @unchecked Sendable {
         state.notifyPort = port
         state.addedIterator = addedIter
         state.removedIterator = removedIter
+        state.callbackBox = retainedBox
         state.isRunning = true
         lock.unlock()
     }
@@ -130,18 +160,32 @@ public final class DeviceMonitor: @unchecked Sendable {
         let added = state.addedIterator
         let removed = state.removedIterator
         let port = state.notifyPort
+        let box = state.callbackBox
         state.wakeObserver = nil
         state.sleepObserver = nil
         state.addedIterator = 0
         state.removedIterator = 0
         state.notifyPort = nil
+        state.callbackBox = nil
         lock.unlock()
 
+        box?.takeUnretainedValue().invalidate()
         if let wakeObs { wsCenter.removeObserver(wakeObs) }
         if let sleepObs { wsCenter.removeObserver(sleepObs) }
         if added != 0 { IOObjectRelease(added) }
         if removed != 0 { IOObjectRelease(removed) }
         if let port { IONotificationPortDestroy(port) }
+
+        // Release callback box AFTER draining all previously enqueued IOKit callbacks on `queue`.
+        if let box {
+            if DispatchQueue.getSpecific(key: queueSpecificKey) != nil {
+                box.release()
+            } else {
+                queue.sync {
+                    box.release()
+                }
+            }
+        }
     }
 
     private func scheduleReload(delay: TimeInterval) {

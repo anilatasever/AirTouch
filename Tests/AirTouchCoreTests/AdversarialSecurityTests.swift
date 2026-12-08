@@ -466,10 +466,189 @@ struct AdversarialSecurityTests {
             }
             if let imported = try? ConfigStore.importData(mutated) {
                 try imported.validate()
-                for r in imported.rules where r.action.isShortcutExecution {
+                for r in imported.rules where r.action.requiresImportConfirmation {
                     #expect(!r.isEnabled && r.requiresManualConfirmation)
                 }
             }
         }
+    }
+
+    @Test("Pre-flight JSON depth guard, recursive trigger/action unknown keys, and contradictory rule flags")
+    func deepJSONAndRecursiveKeyValidation() throws {
+        // Depth 17 exceeds maxJSONNestingDepth (16)
+        let depth17 = String(repeating: "{\"a\":", count: 17) + "1" + String(repeating: "}", count: 17)
+        #expect(throws: ConfigError.decodingFailed("JSON nesting depth exceeds maximum (\(ConfigStore.maxJSONNestingDepth))")) {
+            _ = try ConfigStore.decodeStrict(from: Data(depth17.utf8))
+        }
+
+        // Extra unknown key inside rules[0].trigger.trackpadTap
+        let baseData = try ConfigStore.encode(.defaultConfig())
+        var root = try #require(JSONSerialization.jsonObject(with: baseData) as? [String: Any])
+        var rules = try #require(root["rules"] as? [[String: Any]])
+        var trig = try #require(rules[0]["trigger"] as? [String: Any])
+        var tpTap = try #require(trig["trackpadTap"] as? [String: Any])
+        tpTap["injectedTriggerKey"] = 42
+        trig["trackpadTap"] = tpTap
+        rules[0]["trigger"] = trig
+        root["rules"] = rules
+        let badTrigData = try JSONSerialization.data(withJSONObject: root)
+        #expect(throws: ConfigError.unknownNestedKeys(section: "rules[0].trigger.trackpadTap", keys: ["injectedTriggerKey"])) {
+            _ = try ConfigStore.decodeStrict(from: badTrigData)
+        }
+
+        // Extra unknown key inside rules[0].action.mouseClick
+        root = try #require(JSONSerialization.jsonObject(with: baseData) as? [String: Any])
+        rules = try #require(root["rules"] as? [[String: Any]])
+        var act = try #require(rules[0]["action"] as? [String: Any])
+        var mc = try #require(act["mouseClick"] as? [String: Any])
+        mc["extraPayload"] = "pwn"
+        act["mouseClick"] = mc
+        rules[0]["action"] = act
+        root["rules"] = rules
+        let badActData = try JSONSerialization.data(withJSONObject: root)
+        #expect(throws: ConfigError.unknownNestedKeys(section: "rules[0].action.mouseClick", keys: ["extraPayload"])) {
+            _ = try ConfigStore.decodeStrict(from: badActData)
+        }
+
+        // Contradictory rule: enabled=true while requiresManualConfirmation=true
+        let contradictory = AirTouchConfig(rules: [
+            GestureRule(
+                name: "Contradictory",
+                trigger: .trackpadTap(fingers: 3),
+                action: .runShortcut(name: "Test"),
+                isEnabled: true,
+                requiresManualConfirmation: true
+            )
+        ])
+        #expect(throws: ConfigError.invalidRule(index: 0)) {
+            try contradictory.validate()
+        }
+    }
+
+    @Test("Import locks Shortcuts, Open URL, and Launch App rules and forces launchAtLogin=false")
+    func importLocksAllExternalActionsAndResetsLaunchAtLogin() throws {
+        let cfg = AirTouchConfig(
+            rules: [
+                GestureRule(name: "Safe Click", trigger: .trackpadTap(fingers: 3), action: .mouseClick(.middle), isEnabled: true),
+                GestureRule(name: "External URL", trigger: .trackpadTap(fingers: 4), action: .openURL("https://example.com"), isEnabled: true),
+                GestureRule(name: "External App", trigger: .trackpadTap(fingers: 5), action: .launchApp(bundleID: "com.apple.Terminal"), isEnabled: true),
+                GestureRule(name: "External Shortcut", trigger: .trackpadHold(fingers: 3), action: .runShortcut(name: "Daily"), isEnabled: true)
+            ],
+            launchAtLogin: true
+        )
+        let data = try ConfigStore.encode(cfg)
+        let imported = try ConfigStore.importData(data)
+
+        #expect(imported.launchAtLogin == false)
+        #expect(imported.rules[0].isEnabled == true && !imported.rules[0].requiresManualConfirmation)
+        for i in 1...3 {
+            #expect(imported.rules[i].isEnabled == false)
+            #expect(imported.rules[i].requiresManualConfirmation == true)
+            #expect(imported.rules[i].action.confirmationTargetDescription != nil)
+        }
+    }
+
+    @Test("ConfigStore.load rejects symlinked parent directory and group/world-writable config files")
+    func loadRejectsSymlinkParentDirAndWritablePermissions() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AirTouchLoadGuard-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let realDir = tmpDir.appendingPathComponent("real", isDirectory: true)
+        try FileManager.default.createDirectory(at: realDir, withIntermediateDirectories: true)
+        let realCfg = realDir.appendingPathComponent("config.json")
+        try ConfigStore.save(.defaultConfig(), to: realCfg)
+
+        // 1. Symlinked parent dir must fail on load
+        let symDir = tmpDir.appendingPathComponent("sym")
+        try FileManager.default.createSymbolicLink(at: symDir, withDestinationURL: realDir)
+        #expect(throws: ConfigError.unsafeFileType) {
+            _ = try ConfigStore.load(from: symDir.appendingPathComponent("config.json"))
+        }
+
+        // 2. Group/world-writable config file (0666) must be rejected on load
+        #expect(chmod(realCfg.path, 0o666) == 0)
+        #expect(throws: ConfigError.unsafeFileType) {
+            _ = try ConfigStore.load(from: realCfg)
+        }
+    }
+
+    @Test("Blocks pre-trim CR/LF smuggling, C1 controls, Arabic Letter Mark, zero-width chars, and malformed hosts")
+    func extendedControlUnicodeAndHostHardening() {
+        let badURLs = [
+            "https://example.com\r\n",
+            "\nhttps://example.com",
+            "https://example.com\t",
+            "https://example.com/\u{061C}path",
+            "https://example.com/\u{200B}zwsp",
+            "https://example.com/\u{0085}c1",
+            "https://.leadingdot.com",
+            "https://trailingdot.com.",
+            "https://double..dot.com",
+            "https://-leadingdash.com",
+            "https://bad%20host.com",
+            "https://good.com%2f@evil.com",
+            "https://evil.com%00.good.com"
+        ]
+        for bad in badURLs {
+            #expect(Action.validatedURL(from: bad) == nil, "Expected URL rejection: \(bad.debugDescription)")
+        }
+
+        let badLabels = [
+            "Clean\r\n",
+            "\tLeadingTab",
+            "ArabicMark\u{061C}Spoof",
+            "ZeroWidth\u{200B}Join",
+            "WordJoiner\u{2060}Spoof",
+            "LineSep\u{2028}Break",
+            "C1Control\u{009B}Escape"
+        ]
+        for bad in badLabels {
+            #expect(GestureRule.validatedName(bad) == nil, "Expected label rejection: \(bad.debugDescription)")
+            #expect(Action.validatedShortcutName(bad) == nil, "Expected shortcut rejection: \(bad.debugDescription)")
+        }
+    }
+
+    @Test("C bridge zeroes outFrame on mid-loop failure and survives NaN in GestureEngine/WindowGeometry")
+    func cBridgeZeroesPartialOutputAndNaNResilience() {
+        var dev = ATDeviceInfo(deviceID: 99, familyID: 100, surfaceWidth: 11500, surfaceHeight: 7500, isBuiltIn: true)
+        var out = ATRawFrame()
+        let goodTouch = ATMTTouch(
+            frame: 1, timestamp: 1.0, pathIndex: 1, state: 4, fingerID: 1, handID: 1,
+            normalizedVector: ATMTVector(position: ATMTPoint(x: 0.5, y: 0.5), velocity: ATMTPoint(x: 0, y: 0)),
+            total: 1.0, field9: 0, angle: 0, majorAxis: 8, minorAxis: 7,
+            absoluteVector: ATMTVector(position: ATMTPoint(x: 0, y: 0), velocity: ATMTPoint(x: 0, y: 0)),
+            field14: 0, field15: 0, zDensity: 1.0
+        )
+        var badSecond = goodTouch
+        badSecond.normalizedVector.position.x = .nan
+        let pair = [goodTouch, badSecond]
+
+        let ok = pair.withUnsafeBufferPointer { buf in
+            at_bridge_validate_and_convert(buf.baseAddress, 2, &dev, 1.0, 5, &out)
+        }
+        #expect(!ok)
+        #expect(out.count == 0)
+        #expect(out.deviceID == 0)
+
+        // Direct GestureEngine NaN timestamp/point resilience
+        var engine = GestureEngine()
+        let nanFrame = TouchFrame(deviceKind: .trackpad, timestamp: .nan, points: [
+            TouchPoint(identifier: 1, phase: .makeTouch, x: .nan, y: 0.5)
+        ])
+        #expect(engine.process(FilteredTouchFrame(frame: nanFrame, rejectedPalmCount: 0, isTypingSuppressed: false)) == nil)
+
+        // WindowGeometry NaN rect resilience
+        let screen = ScreenDescriptor(
+            id: 1,
+            fullFrameAppKit: Rect2D(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrameAppKit: Rect2D(x: 0, y: 70, width: 1440, height: 805),
+            isPrimary: true
+        )
+        let badRect = Rect2D(x: .nan, y: 0, width: 500, height: 400)
+        #expect(WindowGeometry.targetAXRect(for: .leftHalf, currentWindowAXRect: badRect, screens: [screen], gap: 0) == nil)
+        let zeroRect = Rect2D(x: 0, y: 0, width: 0, height: 400)
+        #expect(WindowGeometry.targetAXRect(for: .maximize, currentWindowAXRect: zeroRect, screens: [screen], gap: 0) == nil)
     }
 }

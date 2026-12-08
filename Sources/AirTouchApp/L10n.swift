@@ -84,6 +84,25 @@ enum L10n {
         }
     }
 
+    /// Compact, bounded label for HUD display (avoids exposing full query strings or overly long strings).
+    static func hudLabel(for action: Action) -> String {
+        let raw: String
+        switch action {
+        case .openURL(let urlString):
+            if let host = Action.validatedURL(from: urlString)?.host {
+                raw = "URL: \(host)"
+            } else {
+                raw = "URL"
+            }
+        default:
+            raw = label(for: action)
+        }
+        if raw.count <= 48 {
+            return raw
+        }
+        return String(raw.prefix(47)) + "…"
+    }
+
     static func symbolName(for action: Action) -> String {
         switch action {
         case .mouseClick: return "computermouse"

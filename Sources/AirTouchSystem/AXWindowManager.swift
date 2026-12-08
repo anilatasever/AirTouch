@@ -12,6 +12,7 @@ public final class AXWindowManager {
     @discardableResult
     public func perform(_ action: WindowAction, gap: Double = 0.0) -> Bool {
         guard PermissionManager.isAccessibilityGranted() else { return false }
+        guard !SecurityContextGuard.isSecureInputActive() else { return false }
         guard let (appElem, winElem, winKey) = focusedWindow() else { return false }
 
         switch action {
@@ -57,8 +58,11 @@ public final class AXWindowManager {
                 return false
             }
 
-            undoStack.push(currentRect, forKey: winKey)
-            return applyFrame(target, to: winElem, appElement: appElem)
+            if applyFrame(target, to: winElem, appElement: appElem) {
+                undoStack.push(currentRect, forKey: winKey)
+                return true
+            }
+            return false
         }
     }
 
@@ -91,21 +95,31 @@ public final class AXWindowManager {
     }
 
     private func focusedWindow() -> (AXUIElement, AXUIElement, String)? {
+        // Do NOT call AXUIElementSetMessagingTimeout on `systemWide`, because macOS treats that as a
+        // process-global default timeout. Apply per-element timeouts only on appElem/winElem so slow
+        // Electron/Chrome apps have 1.0s headroom while still preventing 6s UI hangs.
         let systemWide = AXUIElementCreateSystemWide()
+
         var appRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(systemWide, "AXFocusedApplication" as CFString, &appRef) == .success,
               let appElem = Self.asAXUIElement(appRef) else {
             return nil
         }
+        AXUIElementSetMessagingTimeout(appElem, 1.0)
 
         var pid: pid_t = 0
         AXUIElementGetPid(appElem, &pid)
+        let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+        guard SecurityContextGuard.canManipulateApplication(bundleID: bundleID, pid: pid) else {
+            return nil
+        }
 
         var winRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(appElem, "AXFocusedWindow" as CFString, &winRef) == .success,
               let winElem = Self.asAXUIElement(winRef) else {
             return nil
         }
+        AXUIElementSetMessagingTimeout(winElem, 1.0)
 
         // Key by PID + CFHash(winElem) — stable across browser tab changes and retains ZERO private window titles in RAM
         let key = "\(pid):\(CFHash(winElem))"

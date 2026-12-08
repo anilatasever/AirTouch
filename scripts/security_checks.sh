@@ -25,54 +25,60 @@ else
     fail "Mach-O binary missing ARM64 or PIE flag"
 fi
 
-# 2. LC_RPATH hygiene (no @loader_path, @executable_path, or CLT build-machine paths)
-BAD_RPATHS="$(otool -l "$BIN_PATH" | awk '/cmd LC_RPATH/{getline; getline; print $2}' | grep -v '^/usr/lib/swift$' || true)"
+# 2. LC_RPATH hygiene (space-safe; no @loader_path, @executable_path, or CLT build-machine paths)
+BAD_RPATHS="$(otool -l "$BIN_PATH" | awk '/cmd LC_RPATH/{getline; getline; sub(/^[ \t]*path /, ""); sub(/ \(offset [0-9]+\)$/, ""); print}' | grep -v '^/usr/lib/swift$' || true)"
 if [[ -n "$BAD_RPATHS" ]]; then
     fail "Unexpected LC_RPATH entries present (rpath hijack surface): $BAD_RPATHS"
 else
     pass "No unsafe LC_RPATH entries (@loader_path / build paths stripped)"
 fi
 
-# 3. Zero network frameworks linked
+# 3. Zero network, web, or scripting frameworks linked
 LINKED="$(otool -L "$BIN_PATH")"
-if echo "$LINKED" | grep -qiE "CFNetwork|Network\.framework|libnetwork"; then
-    fail "Unexpected network framework linked in binary!"
-    echo "$LINKED" | grep -iE "CFNetwork|Network\.framework|libnetwork"
+if echo "$LINKED" | grep -qiE "CFNetwork|Network\.framework|libnetwork|WebKit|JavaScriptCore"; then
+    fail "Unexpected network/web framework linked in binary!"
+    echo "$LINKED" | grep -iE "CFNetwork|Network\.framework|libnetwork|WebKit|JavaScriptCore"
 else
-    pass "Zero network frameworks linked (otool -L)"
+    pass "Zero network/web frameworks linked (otool -L)"
 fi
 
-# 4. Zero forbidden shell / code execution symbols in undefined imports
+# 4. Zero forbidden shell, process, or raw socket C symbols in undefined imports
 SYMS="$(nm -u "$BIN_PATH")"
-if echo "$SYMS" | grep -qE "(^| )_(system|popen|execl|execv|execvp|posix_spawn)$"; then
-    fail "Forbidden raw process/shell C symbol imported!"
-    echo "$SYMS" | grep -E "(^| )_(system|popen|execl|execv|execvp|posix_spawn)$"
+if echo "$SYMS" | grep -qE "(^| )_(system|popen|execl|execv|execvp|execve|posix_spawn|posix_spawnp|fork|vfork|socket|connect|getaddrinfo)$"; then
+    fail "Forbidden raw process/shell/socket C symbol imported!"
+    echo "$SYMS" | grep -E "(^| )_(system|popen|execl|execv|execvp|execve|posix_spawn|posix_spawnp|fork|vfork|socket|connect|getaddrinfo)$"
 else
-    pass "No forbidden C shell symbols (_system/_popen/_exec*) imported"
+    pass "No forbidden C shell/process/socket symbols imported"
 fi
 
-# 5. Zero forbidden shell, AppleScript, network, HID-open, or logging APIs in Sources/
-if grep -rnE "((^|[^A-Za-z0-9_])/bin/(sh|zsh|bash)\b|NSAppleScript|URLSession|NWConnection|CFStreamCreatePair|IOHIDManagerOpen|\b(print|debugPrint|NSLog|os_log)\s*\(|dlopen\([^k])" "$ROOT_DIR/Sources" >/dev/null 2>&1; then
-    fail "Forbidden shell/network/AppleScript/HID-open/logging pattern found in Sources/"
-    grep -rnE "((^|[^A-Za-z0-9_])/bin/(sh|zsh|bash)\b|NSAppleScript|URLSession|NWConnection|CFStreamCreatePair|IOHIDManagerOpen|\b(print|debugPrint|NSLog|os_log)\s*\(|dlopen\([^k])" "$ROOT_DIR/Sources"
+# 5. Zero forbidden shell, AppleScript, network, IPC listener, pasteboard, Keychain, HID-open, or logging APIs in Sources/
+FORBIDDEN_PATTERN="((^|[^A-Za-z0-9_])/bin/(sh|zsh|bash)\b|NSTask|NSAppleScript|URLSession|NWConnection|CFStreamCreatePair|IOHIDManagerOpen|NSPasteboard|CFMessagePortCreateLocal|NSXPCListener|NSDistributedNotificationCenter|SecItemCopyMatching|\b(print|debugPrint|NSLog|os_log)\s*\(|dlopen\([^k])"
+if grep -rnE "$FORBIDDEN_PATTERN" "$ROOT_DIR/Sources" >/dev/null 2>&1; then
+    fail "Forbidden shell/network/IPC/pasteboard/AppleScript/HID-open/logging pattern found in Sources/"
+    grep -rnE "$FORBIDDEN_PATTERN" "$ROOT_DIR/Sources"
 else
-    pass "Zero forbidden shell, AppleScript, network, IOHIDManagerOpen, or logging calls in Sources/"
+    pass "Zero forbidden shell, IPC, pasteboard, Keychain, AppleScript, network, HID-open, or logging calls in Sources/"
 fi
 
-# 6. Zero global keyboard CGEventTap masks
-if grep -rnE "CGEventType\.(keyDown|keyUp|flagsChanged)" "$ROOT_DIR/Sources" >/dev/null 2>&1; then
+# 6. Zero global keyboard CGEventTap masks (both fully-qualified and shorthand in ClickTap.swift)
+if grep -rnE "CGEventType\.(keyDown|keyUp|flagsChanged)" "$ROOT_DIR/Sources" >/dev/null 2>&1 || \
+   grep -nE "\.(keyDown|keyUp|flagsChanged)\b" "$ROOT_DIR/Sources/AirTouchSystem/ClickTap.swift" >/dev/null 2>&1; then
     fail "Global keyboard CGEventTap mask detected!"
 else
-    pass "Zero global keyboard CGEventTap masks in Sources/"
+    pass "Zero global keyboard CGEventTap masks in Sources/ and ClickTap.swift"
 fi
 
-# 7. Verify Process() only launches /usr/bin/shortcuts with "--"
+# 7. Verify Process() only launches /usr/bin/shortcuts with "--" and read-only "/" cwd (never /tmp)
 PROC_LINES="$(grep -rn "Process()" "$ROOT_DIR/Sources" || true)"
 PROC_COUNT="$(echo "$PROC_LINES" | sed '/^$/d' | wc -l | tr -d ' ')"
 if [[ "$PROC_COUNT" -le 1 ]]; then
     if [[ "$PROC_COUNT" -eq 0 ]] || grep -rn '"/usr/bin/shortcuts"' "$ROOT_DIR/Sources" >/dev/null 2>&1; then
         if [[ "$PROC_COUNT" -eq 0 ]] || grep -rn '"run", "--"' "$ROOT_DIR/Sources" >/dev/null 2>&1; then
-            pass "Process() strictly restricted to /usr/bin/shortcuts with '--' separator ($PROC_COUNT site)"
+            if grep -rn 'currentDirectoryURL.*"/tmp"' "$ROOT_DIR/Sources" >/dev/null 2>&1; then
+                fail "Process() uses world-writable /tmp as working directory!"
+            else
+                pass "Process() strictly restricted to /usr/bin/shortcuts with '--' separator and non-/tmp cwd ($PROC_COUNT site)"
+            fi
         else
             fail "Process() invocation missing '--' option separator!"
         fi
@@ -84,7 +90,38 @@ else
     echo "$PROC_LINES"
 fi
 
-# 8. Verify single unsafe C bridge boundary
+# 8. Verify TOCTOU-safe descriptor I/O (O_CLOEXEC, openat, renameat) & Secure Event Input guard
+if grep -q "O_CLOEXEC" "$ROOT_DIR/Sources/AirTouchCore/ConfigStore.swift" && \
+   grep -q "openat(" "$ROOT_DIR/Sources/AirTouchCore/ConfigStore.swift" && \
+   grep -q "renameat(" "$ROOT_DIR/Sources/AirTouchCore/ConfigStore.swift"; then
+    pass "ConfigStore uses descriptor-relative openat/renameat with O_CLOEXEC"
+else
+    fail "ConfigStore missing openat/renameat/O_CLOEXEC TOCTOU hardening!"
+fi
+
+if grep -rn "IsSecureEventInputEnabled" "$ROOT_DIR/Sources/AirTouchSystem" >/dev/null 2>&1; then
+    pass "macOS Secure Event Input guard (IsSecureEventInputEnabled) active in AirTouchSystem"
+else
+    fail "Missing macOS Secure Event Input guard!"
+fi
+
+if grep -rnE "AXUIElementSetMessagingTimeout\s*\(\s*systemWide" "$ROOT_DIR/Sources" >/dev/null 2>&1; then
+    fail "AXUIElementSetMessagingTimeout applied to systemWide (mutates global AX timeout)!"
+else
+    pass "AXUIElementSetMessagingTimeout is strictly per-element (never overrides systemWide)"
+fi
+
+if grep -v '^[[:space:]]*#' "$ROOT_DIR/scripts/make_local_cert.sh" | grep -nE "(-T[[:space:]]+/usr/bin/codesign|[[:space:]]-A([[:space:]]|$))" >/dev/null 2>&1; then
+    fail "make_local_cert.sh grants silent Keychain ACL (-T /usr/bin/codesign or -A)!"
+else
+    if grep -v '^[[:space:]]*#' "$ROOT_DIR/scripts/make_local_cert.sh" | grep -qE "import .* -x "; then
+        pass "make_local_cert.sh enforces non-extractable (-x) key with NO silent Keychain signing ACL"
+    else
+        fail "make_local_cert.sh missing non-extractable (-x) private key flag!"
+    fi
+fi
+
+# 9. Verify single unsafe C bridge boundary
 UNSAFE_SWIFT="$(grep -rnE "dlopen|dlsym|UnsafeMutablePointer|UnsafeRawPointer" "$ROOT_DIR/Sources/AirTouchCore" "$ROOT_DIR/Sources/AirTouchApp" 2>/dev/null || true)"
 if [[ -n "$UNSAFE_SWIFT" ]]; then
     fail "Raw pointer/dlopen found outside CMultitouchBridge/AirTouchSystem!"
@@ -93,11 +130,12 @@ else
     pass "No dlopen/dlsym/raw pointers in AirTouchCore or AirTouchApp"
 fi
 
-# 9. Clang Static Analyzer + pedantic warnings on CMultitouchBridge.c (using mktemp, never predictable /tmp)
+# 10. Clang Static Analyzer + pedantic warnings + stack protector on CMultitouchBridge.c
 SDK_PATH="$(xcrun --show-sdk-path)"
 CSA_TMP="$(mktemp -t airtouch_csa.XXXXXX)"
 ANALYZE_OUT="$(clang --analyze -Xanalyzer -analyzer-output=text \
     -Wall -Wextra -Wconversion -Wshadow -Wformat=2 -Wstrict-prototypes -Wundef \
+    -fstack-protector-strong \
     -isysroot "$SDK_PATH" \
     -I"$ROOT_DIR/Sources/CMultitouchBridge/include" \
     "$ROOT_DIR/Sources/CMultitouchBridge/CMultitouchBridge.c" \
@@ -110,7 +148,7 @@ else
     pass "Clang Static Analyzer + pedantic C warnings: 0 findings on CMultitouchBridge.c"
 fi
 
-# 10. Verify code signature, Hardened Runtime, and strictly empty entitlements
+# 11. Verify code signature, Hardened Runtime, strictly empty entitlements, and bundle permissions
 if codesign --verify --deep --strict "$APP_BUNDLE" >/dev/null 2>&1; then
     pass "codesign --verify --deep --strict passed"
 else
@@ -130,11 +168,19 @@ else
     fail "Unexpected non-empty entitlements in signature"
 fi
 
-# 11. Verify Info.plist has no URL schemes, no AppleScript dictionary, no user path leaks
-if grep -q "CFBundleURLTypes" "$APP_BUNDLE/Contents/Info.plist" || grep -q "NSAppleScriptEnabled" "$APP_BUNDLE/Contents/Info.plist"; then
-    fail "Unexpected external entry point (URL scheme or AppleScript) in Info.plist"
+WRITABLE_BUNDLE="$(find "$APP_BUNDLE" -perm +0022 2>/dev/null || true)"
+if [[ -n "$WRITABLE_BUNDLE" ]]; then
+    fail "Group/world-writable files found inside AirTouch.app bundle!"
+    echo "$WRITABLE_BUNDLE"
 else
-    pass "Info.plist has no URL scheme or AppleScript entry points"
+    pass "Zero group/world-writable files in AirTouch.app bundle"
+fi
+
+# 12. Verify Info.plist has no URL schemes, AppleScript, or unexpected privacy usage keys
+if grep -qE "CFBundleURLTypes|NSAppleScriptEnabled|NSCameraUsageDescription|NSMicrophoneUsageDescription|NSAppleEventsUsageDescription" "$APP_BUNDLE/Contents/Info.plist"; then
+    fail "Unexpected external entry point or unneeded usage key in Info.plist"
+else
+    pass "Info.plist has no URL schemes, AppleScript, or unneeded privacy entry points"
 fi
 
 if strings "$BIN_PATH" | grep -q "/Users/"; then

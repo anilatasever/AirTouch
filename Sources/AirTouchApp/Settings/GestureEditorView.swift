@@ -113,6 +113,12 @@ struct GestureEditorView: View {
                 .font(.title3.bold())
 
             Form {
+                if existingRule?.requiresManualConfirmation == true {
+                    Label(L10n.tr("confirm.warningEditor"), systemImage: "exclamationmark.shield.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+
                 TextField("Name", text: $model.name)
 
                 Picker("Trigger", selection: $model.trigger) {
@@ -158,14 +164,17 @@ struct GestureEditorView: View {
                     let autoName = String("\(L10n.label(for: model.trigger)) → \(L10n.label(for: model.builtAction))".prefix(120))
                     let finalName = GestureRule.validatedName(model.name) ?? autoName
 
+                    // Preserve confirmation lock for imported external rules so editing/saving cannot bypass
+                    // the explicit anti-spoofing confirmation prompt in GestureListView.
+                    let preserveConfirmation = existingRule?.requiresManualConfirmation ?? false
                     let rule = GestureRule(
                         id: existingRule?.id ?? UUID(),
                         name: finalName,
                         trigger: model.trigger,
                         action: model.builtAction,
                         appBundleID: trimmedScope.isEmpty ? nil : trimmedScope,
-                        isEnabled: conflictInfo.severity != .locked && (existingRule?.isEnabled ?? true),
-                        requiresManualConfirmation: false
+                        isEnabled: !preserveConfirmation && conflictInfo.severity != .locked && (existingRule?.isEnabled ?? true),
+                        requiresManualConfirmation: preserveConfirmation
                     )
                     onSave(rule)
                     dismiss()

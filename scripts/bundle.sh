@@ -15,9 +15,9 @@ SANDBOX_ARGS=()
 if [[ "${AIRTOUCH_DISABLE_SANDBOX:-0}" == "1" ]]; then
     SANDBOX_ARGS+=(--disable-sandbox)
 fi
-swift build -c release "${SANDBOX_ARGS[@]}" -Xswiftc -warnings-as-errors
+swift build -c release ${SANDBOX_ARGS[@]+"${SANDBOX_ARGS[@]}"} -Xswiftc -warnings-as-errors
 
-BIN_DIR="$(swift build -c release "${SANDBOX_ARGS[@]}" --show-bin-path)"
+BIN_DIR="$(swift build -c release ${SANDBOX_ARGS[@]+"${SANDBOX_ARGS[@]}"} --show-bin-path)"
 BIN_PATH="$BIN_DIR/$APP_NAME"
 if [[ ! -f "$BIN_PATH" ]]; then
     echo "ERROR: Compiled binary not found at $BIN_PATH" >&2
@@ -31,12 +31,15 @@ cp "$BIN_PATH" "$MACOS_DIR/$APP_NAME"
 chmod 755 "$MACOS_DIR/$APP_NAME"
 cp "$ROOT_DIR/Support/Info.plist" "$CONTENTS_DIR/Info.plist"
 
-# Strip unneeded LC_RPATH entries safely (quote-safe for paths with spaces)
+# Strip local/debug symbols to reduce attack surface and remove internal symbol names
+strip -x "$MACOS_DIR/$APP_NAME"
+
+# Strip unneeded LC_RPATH entries safely (quote-safe even for paths with spaces)
 while IFS= read -r RPATH; do
     if [[ -n "$RPATH" && "$RPATH" != "/usr/lib/swift" ]]; then
-        install_name_tool -delete_rpath "$RPATH" "$MACOS_DIR/$APP_NAME" 2>/dev/null || true
+        install_name_tool -delete_rpath "$RPATH" "$MACOS_DIR/$APP_NAME"
     fi
-done < <(otool -l "$MACOS_DIR/$APP_NAME" | awk '/cmd LC_RPATH/{getline; getline; print $2}')
+done < <(otool -l "$MACOS_DIR/$APP_NAME" | awk '/cmd LC_RPATH/{getline; getline; sub(/^[ \t]*path /, ""); sub(/ \(offset [0-9]+\)$/, ""); print}')
 
 # Copy localization resources directly into Contents/Resources for standard macOS lookup
 cp -R "$ROOT_DIR/Sources/AirTouchApp/Resources/tr.lproj" "$RESOURCES_DIR/"
@@ -48,10 +51,14 @@ if [[ -d "$SPM_BUNDLE" ]]; then
     cp -R "$SPM_BUNDLE" "$RESOURCES_DIR/"
 fi
 
+# Ensure no group/world-writable files exist anywhere inside the app bundle
+chmod -R go-w "$APP_BUNDLE"
+
 echo "[3/5] Selecting code signing identity..."
 SIGN_IDENTITY="${AIRTOUCH_SIGN_IDENTITY:-}"
 if [[ -z "$SIGN_IDENTITY" ]]; then
-    if security find-identity -v -p codesigning 2>/dev/null | grep -q "AirTouch Local Signing"; then
+    CERT_MATCH_COUNT="$(security find-identity -v -p codesigning 2>/dev/null | grep -c '"AirTouch Local Signing"' || true)"
+    if [[ "$CERT_MATCH_COUNT" -eq 1 ]]; then
         SIGN_IDENTITY="AirTouch Local Signing"
     else
         SIGN_IDENTITY="-"

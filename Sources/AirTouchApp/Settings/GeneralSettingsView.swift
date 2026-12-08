@@ -94,6 +94,9 @@ struct GeneralSettingsView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Bridge: \(bridgeStatusText) • ClickTap: \(clickTapText)")
                             .font(.callout.monospaced())
+                        Text("Secure Input: \(appState.secureInputActive ? L10n.tr("status.secureInput") : L10n.tr("general.secureInputInactive"))")
+                            .font(.callout.monospaced())
+                            .foregroundStyle(appState.secureInputActive ? .orange : .primary)
                         Text("Devices: \(appState.attachedDevices.count) (\(appState.attachedDevices.map { $0.deviceKind.rawValue }.joined(separator: ", ")))")
                             .font(.callout.monospaced())
                         Text(EventPoster.isCoreDockAvailable

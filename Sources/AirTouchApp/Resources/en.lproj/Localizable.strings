@@ -6,6 +6,7 @@
 "status.sanityTripped" = "Safety Guard: Touch Engine Halted";
 "status.bridgeUnavailable" = "Multitouch Framework Unavailable";
 "status.noDevices" = "No Trackpad or Magic Mouse Found";
+"status.secureInput" = "Secure Input Active (Paused)";
 
 "menu.pause" = "Pause";
 "menu.resume" = "Resume";
@@ -65,7 +66,11 @@
 "general.pauseFullScreen" = "Automatically pause in full-screen apps";
 "general.export" = "Export Profile (JSON)…";
 "general.import" = "Import Profile (JSON)…";
-"general.importShortcutNotice" = "For security, imported Shortcuts rules were added disabled. Review and confirm them before enabling.";
+"general.importShortcutNotice" = "For security, imported external-action rules (Shortcuts, Open URL, Launch App) were added disabled. Review their exact targets before enabling.";
+"confirm.title" = "Confirm External Action Rule";
+"confirm.message" = "Before enabling \"%@\", verify the exact target it will execute:\n\n%@";
+"confirm.warningEditor" = "This rule was imported from an external profile. Even after saving, it stays disabled until confirmed via 'Confirm & Enable' in the list.";
+"general.secureInputInactive" = "Inactive (Normal)";
 "general.excludedApps" = "Excluded Applications (Bundle ID)";
 "general.addFrontmost" = "Add Frontmost";
 "general.securityStatus" = "Security & Engine Status";

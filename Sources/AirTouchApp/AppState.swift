@@ -30,6 +30,7 @@ final class AppState {
     var systemPreferences: SystemTrackpadPreferences = .readCurrent()
     var pauseMode: PauseMode = .active
     var accessibilityGranted: Bool = PermissionManager.isAccessibilityGranted()
+    var secureInputActive: Bool = SecurityContextGuard.isSecureInputActive()
     var lastTrigger: TriggerEventSummary?
     var visualizerSnapshot: VisualizerSnapshot?
     var selectedTab: SettingsTab = .gestures
@@ -131,12 +132,18 @@ final class AppState {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
         panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        // Prevent AppKit from silently resolving Finder aliases/symlinks before O_NOFOLLOW verification
+        panel.resolvesAliases = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            let imported = try ConfigStore.importFile(from: url)
-            let hasLockedShortcuts = imported.rules.contains { $0.requiresManualConfirmation }
+            var imported = try ConfigStore.importFile(from: url)
+            // Preserve local login-item preference; imported profiles cannot alter Launch at Login
+            imported.launchAtLogin = LaunchAtLoginManager.isEnabled
+            let hasLockedRules = imported.rules.contains { $0.requiresManualConfirmation }
             saveConfig(imported)
-            if hasLockedShortcuts {
+            if hasLockedRules {
                 importAlertMessage = L10n.tr("general.importShortcutNotice")
             }
         } catch {
@@ -158,6 +165,9 @@ final class AppState {
         default:
             break
         }
+        if SecurityContextGuard.isSecureInputActive() {
+            return L10n.tr("status.secureInput")
+        }
         switch pauseMode {
         case .active:
             return L10n.tr("status.active")
@@ -174,6 +184,9 @@ final class AppState {
         if !accessibilityGranted || bridgeStatus == ATBridgeStatusSanityTripped {
             return "hand.raised.slash.fill"
         }
+        if secureInputActive {
+            return "lock.shield.fill"
+        }
         if pauseMode.isPaused {
             return "pause.circle"
         }
@@ -185,7 +198,7 @@ final class AppState {
         if config.hudFeedbackEnabled {
             hud.show(
                 symbolName: L10n.symbolName(for: summary.action),
-                title: L10n.label(for: summary.action)
+                title: L10n.hudLabel(for: summary.action)
             )
         }
     }
@@ -198,5 +211,9 @@ final class AppState {
         pauseMode = session.getPauseMode()
         lastTrigger = session.getLastTrigger()
         accessibilityGranted = PermissionManager.isAccessibilityGranted()
+        secureInputActive = SecurityContextGuard.isSecureInputActive()
+        if let saveErr = session.consumeConfigSaveError(), importAlertMessage == nil {
+            importAlertMessage = saveErr
+        }
     }
 }

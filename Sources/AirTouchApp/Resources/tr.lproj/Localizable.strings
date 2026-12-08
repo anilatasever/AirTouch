@@ -6,6 +6,7 @@
 "status.sanityTripped" = "Güvenlik Koruması: Hareket Motoru Durduruldu";
 "status.bridgeUnavailable" = "Multitouch Framework Erişilemiyor";
 "status.noDevices" = "Trackpad veya Magic Mouse Bulunamadı";
+"status.secureInput" = "Güvenli Giriş Aktif (Duraklatıldı)";
 
 "menu.pause" = "Duraklat";
 "menu.resume" = "Devam Et";
@@ -65,7 +66,11 @@
 "general.pauseFullScreen" = "Tam ekran uygulamalarda otomatik duraklat";
 "general.export" = "Profili Dışa Aktar (JSON)…";
 "general.import" = "Profili İçe Aktar (JSON)…";
-"general.importShortcutNotice" = "Güvenlik gereği içe aktarılan Kısayollar (Shortcuts) kuralları pasif olarak eklendi. Kullanmadan önce kontrol edip onaylayın.";
+"general.importShortcutNotice" = "Güvenlik gereği içe aktarılan dış eylem kuralları (Kısayollar, URL açma, Uygulama başlatma) pasif olarak eklendi. Etkinleştirmeden önce hedeflerini kontrol edip onaylayın.";
+"confirm.title" = "Dış Eylem Kuralını Onayla";
+"confirm.message" = "\"%@\" kuralını etkinleştirmeden önce çalıştıracağı hedefi doğrulayın:\n\n%@";
+"confirm.warningEditor" = "Bu kural dış profil dosyasından içe aktarıldı. Kaydetseniz bile listeden 'Onayla ve Etkinleştir' ile onaylanana kadar pasif kalır.";
+"general.secureInputInactive" = "Pasif (Normal)";
 "general.excludedApps" = "Hariç Tutulan Uygulamalar (Bundle ID)";
 "general.addFrontmost" = "Ön Plandakini Ekle";
 "general.securityStatus" = "Güvenlik ve Motor Durumu";

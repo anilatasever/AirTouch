@@ -12,14 +12,19 @@ public enum EventPoster {
         return Int64.random(in: 1...Int64.max, using: &rng)
     }()
 
-    public static func postMouseClick(_ kind: MouseClickKind) {
+    @discardableResult
+    public static func postMouseClick(_ kind: MouseClickKind) -> Bool {
+        guard PermissionManager.isAccessibilityGranted(),
+              !SecurityContextGuard.isSecureInputActive() else {
+            return false
+        }
         let location = CGEvent(source: nil)?.location ?? .zero
-        guard let source = CGEventSource(stateID: .hidSystemState) else { return }
+        guard let source = CGEventSource(stateID: .hidSystemState) else { return false }
 
-        func emit(down: CGEventType, up: CGEventType, button: CGMouseButton, clickState: Int64 = 1) {
+        func emit(down: CGEventType, up: CGEventType, button: CGMouseButton, clickState: Int64 = 1) -> Bool {
             guard let evDown = CGEvent(mouseEventSource: source, mouseType: down, mouseCursorPosition: location, mouseButton: button),
                   let evUp = CGEvent(mouseEventSource: source, mouseType: up, mouseCursorPosition: location, mouseButton: button) else {
-                return
+                return false
             }
             evDown.setIntegerValueField(.mouseEventClickState, value: clickState)
             evUp.setIntegerValueField(.mouseEventClickState, value: clickState)
@@ -27,27 +32,35 @@ public enum EventPoster {
             evUp.setIntegerValueField(.eventSourceUserData, value: syntheticEventTag)
             evDown.post(tap: .cghidEventTap)
             evUp.post(tap: .cghidEventTap)
+            return true
         }
 
         switch kind {
         case .middle:
-            emit(down: .otherMouseDown, up: .otherMouseUp, button: .center)
+            return emit(down: .otherMouseDown, up: .otherMouseUp, button: .center)
         case .right:
-            emit(down: .rightMouseDown, up: .rightMouseUp, button: .right)
+            return emit(down: .rightMouseDown, up: .rightMouseUp, button: .right)
         case .left:
-            emit(down: .leftMouseDown, up: .leftMouseUp, button: .left)
+            return emit(down: .leftMouseDown, up: .leftMouseUp, button: .left)
         case .doubleLeft:
-            emit(down: .leftMouseDown, up: .leftMouseUp, button: .left, clickState: 1)
-            emit(down: .leftMouseDown, up: .leftMouseUp, button: .left, clickState: 2)
+            let first = emit(down: .leftMouseDown, up: .leftMouseUp, button: .left, clickState: 1)
+            let second = emit(down: .leftMouseDown, up: .leftMouseUp, button: .left, clickState: 2)
+            return first && second
         }
     }
 
-    public static func postKeyboardShortcut(keyCode: UInt16, modifiers: KeyModifiers) {
-        guard keyCode <= 0x7F, modifiers.isValid else { return }
-        guard let source = CGEventSource(stateID: .hidSystemState) else { return }
+    @discardableResult
+    public static func postKeyboardShortcut(keyCode: UInt16, modifiers: KeyModifiers) -> Bool {
+        guard keyCode <= 0x7F,
+              modifiers.isValid,
+              PermissionManager.isAccessibilityGranted(),
+              !SecurityContextGuard.isSecureInputActive() else {
+            return false
+        }
+        guard let source = CGEventSource(stateID: .hidSystemState) else { return false }
         guard let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(keyCode), keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(keyCode), keyDown: false) else {
-            return
+            return false
         }
 
         var flags: CGEventFlags = []
@@ -63,32 +76,39 @@ public enum EventPoster {
 
         down.post(tap: .cghidEventTap)
         up.post(tap: .cghidEventTap)
+        return true
     }
 
-    public static func postBrowserAction(_ action: BrowserAction) {
+    @discardableResult
+    public static func postBrowserAction(_ action: BrowserAction) -> Bool {
         // Standard macOS virtual key codes (US ANSI layout):
         // T=17, W=13, Tab=48, [=33, ]=30
         switch action {
         case .newTab:
-            postKeyboardShortcut(keyCode: 17, modifiers: [.command])
+            return postKeyboardShortcut(keyCode: 17, modifiers: [.command])
         case .closeTab:
-            postKeyboardShortcut(keyCode: 13, modifiers: [.command])
+            return postKeyboardShortcut(keyCode: 13, modifiers: [.command])
         case .reopenClosedTab:
-            postKeyboardShortcut(keyCode: 17, modifiers: [.command, .shift])
+            return postKeyboardShortcut(keyCode: 17, modifiers: [.command, .shift])
         case .nextTab:
-            postKeyboardShortcut(keyCode: 48, modifiers: [.control])
+            return postKeyboardShortcut(keyCode: 48, modifiers: [.control])
         case .previousTab:
-            postKeyboardShortcut(keyCode: 48, modifiers: [.control, .shift])
+            return postKeyboardShortcut(keyCode: 48, modifiers: [.control, .shift])
         case .back:
-            postKeyboardShortcut(keyCode: 33, modifiers: [.command])
+            return postKeyboardShortcut(keyCode: 33, modifiers: [.command])
         case .forward:
-            postKeyboardShortcut(keyCode: 30, modifiers: [.command])
+            return postKeyboardShortcut(keyCode: 30, modifiers: [.command])
         }
     }
 
     /// Posts media/brightness keys using standard NX_SYSDEFINED subtype 8 events.
     @MainActor
-    public static func postMediaAction(_ action: MediaAction) {
+    @discardableResult
+    public static func postMediaAction(_ action: MediaAction) -> Bool {
+        guard PermissionManager.isAccessibilityGranted(),
+              !SecurityContextGuard.isSecureInputActive() else {
+            return false
+        }
         let nxKeyType: Int
         switch action {
         case .volumeUp:       nxKeyType = 0  // NX_KEYTYPE_SOUND_UP
@@ -101,7 +121,7 @@ public enum EventPoster {
         case .previousTrack:  nxKeyType = 18 // NX_KEYTYPE_PREVIOUS
         }
 
-        func send(keyDown: Bool) {
+        func send(keyDown: Bool) -> Bool {
             let flags = keyDown ? 0xa00 : 0xb00
             let data1 = (nxKeyType << 16) | flags
             let event = NSEvent.otherEvent(
@@ -115,14 +135,15 @@ public enum EventPoster {
                 data1: data1,
                 data2: -1
             )
-            if let cg = event?.cgEvent {
-                cg.setIntegerValueField(.eventSourceUserData, value: syntheticEventTag)
-                cg.post(tap: .cghidEventTap)
-            }
+            guard let cg = event?.cgEvent else { return false }
+            cg.setIntegerValueField(.eventSourceUserData, value: syntheticEventTag)
+            cg.post(tap: .cghidEventTap)
+            return true
         }
 
-        send(keyDown: true)
-        send(keyDown: false)
+        let downOK = send(keyDown: true)
+        let upOK = send(keyDown: false)
+        return downOK && upOK
     }
 
     public static var isCoreDockAvailable: Bool {
@@ -152,14 +173,27 @@ public enum EventPoster {
 
         case .lockScreen:
             // Standard macOS shortcut: Ctrl+Cmd+Q (kVK_ANSI_Q = 12)
-            postKeyboardShortcut(keyCode: 12, modifiers: [.control, .command])
-            return true
+            return postKeyboardShortcut(keyCode: 12, modifiers: [.control, .command])
 
         case .hideFrontApp:
-            return NSWorkspace.shared.frontmostApplication?.hide() ?? false
+            guard let app = NSWorkspace.shared.frontmostApplication,
+                  SecurityContextGuard.canManipulateApplication(
+                      bundleID: app.bundleIdentifier,
+                      pid: app.processIdentifier
+                  ) else {
+                return false
+            }
+            return app.hide()
 
         case .quitFrontApp:
-            return NSWorkspace.shared.frontmostApplication?.terminate() ?? false
+            guard let app = NSWorkspace.shared.frontmostApplication,
+                  SecurityContextGuard.canTerminateApplication(
+                      bundleID: app.bundleIdentifier,
+                      pid: app.processIdentifier
+                  ) else {
+                return false
+            }
+            return app.terminate()
         }
     }
 }

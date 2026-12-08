@@ -117,6 +117,15 @@ public enum WindowGeometry {
         screens: [ScreenDescriptor],
         gap: Double = 0.0
     ) -> Rect2D? {
+        guard currentWindowAXRect.x.isFinite,
+              currentWindowAXRect.y.isFinite,
+              currentWindowAXRect.width.isFinite,
+              currentWindowAXRect.height.isFinite,
+              currentWindowAXRect.width > 0,
+              currentWindowAXRect.height > 0,
+              gap.isFinite else {
+            return nil
+        }
         guard let currentIdx = screenIndex(for: currentWindowAXRect, in: screens) else {
             return nil
         }

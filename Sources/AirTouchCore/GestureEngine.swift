@@ -1,37 +1,143 @@
 import Foundation
 
 /// Zero-allocation deterministic state machine recognizing Trackpad & Magic Mouse gestures.
+/// Maintains isolated per-device trackers (up to 8 simultaneous physical devices keyed by `deviceID`)
+/// so multiple connected trackpads (e.g., built-in + Bluetooth Magic Trackpad) never collide.
 public struct GestureEngine: Sendable {
     public var sensitivity: SensitivitySettings
-    private var trackpadTracker = DeviceGestureTracker(deviceKind: .trackpad)
-    private var magicMouseTracker = DeviceGestureTracker(deviceKind: .magicMouse)
+    private var devices = FixedDeviceTrackerTable()
 
     public init(sensitivity: SensitivitySettings = .default) {
         self.sensitivity = sensitivity
     }
 
     public mutating func reset() {
-        trackpadTracker.reset()
-        magicMouseTracker.reset()
+        devices.resetAll()
     }
 
     /// Called by ClickTap when a physical mouse click occurs so finger-lift afterwards never double-fires a tap.
-    public mutating func notifyPhysicalClick(deviceKind: DeviceKind) {
-        switch deviceKind {
-        case .trackpad:
-            trackpadTracker.markPhysicalClick()
-        case .magicMouse:
-            magicMouseTracker.markPhysicalClick()
-        }
+    public mutating func notifyPhysicalClick(deviceKind: DeviceKind, deviceID: UInt64 = 0) {
+        devices.markPhysicalClick(deviceKind: deviceKind, deviceID: deviceID)
     }
 
     public mutating func process(_ filtered: FilteredTouchFrame) -> RecognitionMatch? {
-        switch filtered.frame.deviceKind {
-        case .trackpad:
-            return trackpadTracker.process(filtered, settings: sensitivity)
-        case .magicMouse:
-            return magicMouseTracker.process(filtered, settings: sensitivity)
+        devices.process(filtered, settings: sensitivity)
+    }
+}
+
+private struct DeviceTrackerSlot: Sendable {
+    var inUse: Bool = false
+    var deviceID: UInt64 = 0
+    var tracker = DeviceGestureTracker(deviceKind: .trackpad)
+}
+
+/// Fixed 8-slot inline table matching `AT_MAX_DEVICES` for zero-allocation per-device isolation.
+private struct FixedDeviceTrackerTable: Sendable {
+    static let capacity = 8
+    private var d0 = DeviceTrackerSlot()
+    private var d1 = DeviceTrackerSlot()
+    private var d2 = DeviceTrackerSlot()
+    private var d3 = DeviceTrackerSlot()
+    private var d4 = DeviceTrackerSlot()
+    private var d5 = DeviceTrackerSlot()
+    private var d6 = DeviceTrackerSlot()
+    private var d7 = DeviceTrackerSlot()
+
+    subscript(index: Int) -> DeviceTrackerSlot {
+        get {
+            switch index {
+            case 0: return d0
+            case 1: return d1
+            case 2: return d2
+            case 3: return d3
+            case 4: return d4
+            case 5: return d5
+            case 6: return d6
+            case 7: return d7
+            default: return DeviceTrackerSlot()
+            }
         }
+        set {
+            switch index {
+            case 0: d0 = newValue
+            case 1: d1 = newValue
+            case 2: d2 = newValue
+            case 3: d3 = newValue
+            case 4: d4 = newValue
+            case 5: d5 = newValue
+            case 6: d6 = newValue
+            case 7: d7 = newValue
+            default: break
+            }
+        }
+    }
+
+    mutating func resetAll() {
+        for i in 0..<Self.capacity where self[i].inUse {
+            var slot = self[i]
+            slot.tracker.reset()
+            self[i] = slot
+        }
+    }
+
+    mutating func markPhysicalClick(deviceKind: DeviceKind, deviceID: UInt64) {
+        var matchedExact = false
+        if deviceID != 0 {
+            for i in 0..<Self.capacity where self[i].inUse && self[i].deviceID == deviceID {
+                var slot = self[i]
+                slot.tracker.markPhysicalClick()
+                self[i] = slot
+                matchedExact = true
+            }
+        }
+        if !matchedExact {
+            for i in 0..<Self.capacity where self[i].inUse && self[i].tracker.deviceKind == deviceKind {
+                var slot = self[i]
+                slot.tracker.markPhysicalClick()
+                self[i] = slot
+            }
+        }
+    }
+
+    mutating func process(_ filtered: FilteredTouchFrame, settings: SensitivitySettings) -> RecognitionMatch? {
+        let devID = filtered.frame.deviceID
+        let kind = filtered.frame.deviceKind
+
+        // 1. Existing tracker for this exact (deviceID, deviceKind)
+        for i in 0..<Self.capacity where self[i].inUse && self[i].deviceID == devID && self[i].tracker.deviceKind == kind {
+            var slot = self[i]
+            let match = slot.tracker.process(filtered, settings: settings)
+            self[i] = slot
+            return match
+        }
+
+        // 2. First free slot
+        var targetIndex = -1
+        for i in 0..<Self.capacity where !self[i].inUse {
+            targetIndex = i
+            break
+        }
+
+        // 3. Evict least recently active device slot if >8 devices seen over lifetime
+        if targetIndex < 0 {
+            targetIndex = 0
+            var oldestTs = self[0].tracker.lastFrameTimestamp
+            for i in 1..<Self.capacity {
+                if self[i].tracker.lastFrameTimestamp < oldestTs {
+                    oldestTs = self[i].tracker.lastFrameTimestamp
+                    targetIndex = i
+                }
+            }
+        }
+
+        var slot = DeviceTrackerSlot(
+            inUse: true,
+            deviceID: devID,
+            tracker: DeviceGestureTracker(deviceKind: kind)
+        )
+        let match = slot.tracker.process(filtered, settings: settings)
+        self[targetIndex] = slot
+        return match
     }
 }
 
@@ -159,6 +265,7 @@ private struct DeviceGestureTracker: Sendable {
     var peakCentroidY: Float = 0.5
     var didPhysicalClick: Bool = false
     var typingSuppressedSession: Bool = false
+    var palmDroppedDuringSession: Bool = false
 
     // Steady-count baseline (used for Swipe, Pinch, Hold)
     var baselineFingerCount: Int = 0
@@ -199,6 +306,7 @@ private struct DeviceGestureTracker: Sendable {
         peakCentroidY = 0.5
         didPhysicalClick = false
         typingSuppressedSession = false
+        palmDroppedDuringSession = false
         baselineFingerCount = 0
         baselineStartTime = 0
         baselineCentroidX = 0
@@ -220,6 +328,10 @@ private struct DeviceGestureTracker: Sendable {
     mutating func process(_ filtered: FilteredTouchFrame, settings: SensitivitySettings) -> RecognitionMatch? {
         let frame = filtered.frame
         let ts = frame.timestamp
+        guard ts.isFinite else {
+            reset()
+            return nil
+        }
         let activeNow = frame.activeCount
 
         // Reset stale state if hardware timestamps jump backwards or stall >3s across sleep/wake
@@ -274,7 +386,7 @@ private struct DeviceGestureTracker: Sendable {
 
         for i in 0..<frame.touches.count {
             let pt = frame.touches[i]
-            guard pt.phase.isActive else { continue }
+            guard pt.phase.isActive, pt.x.isFinite, pt.y.isFinite else { continue }
             if let idx = table.index(ofIdentifier: pt.identifier) {
                 var slot = table[idx]
                 slot.currentX = pt.x
@@ -307,9 +419,12 @@ private struct DeviceGestureTracker: Sendable {
             }
         }
 
-        // Detect lifted fingers (for TipTap detection before pruning)
+        // Detect lifted fingers (and guard against mid-session PalmFilter drops masquerading as finger lifts!)
         var liftedTipTap = false
         for i in 0..<FixedFingerTable.capacity where table[i].active && !table[i].seenThisFrame {
+            if filtered.rejectedPalmIDs.contains(table[i].identifier) {
+                palmDroppedDuringSession = true
+            }
             if table[i].identifier == tipTapTapID {
                 liftedTipTap = true
             }
@@ -337,7 +452,7 @@ private struct DeviceGestureTracker: Sendable {
         let spread = activeCount >= 2 ? spreadSum / Float(activeCount) : 0
 
         // 1. Check TipTap completion (tapping finger lifted while 1 or 2 resting fingers remain down)
-        if liftedTipTap && activeCount >= 1 && !didPhysicalClick && !typingSuppressedSession {
+        if liftedTipTap && activeCount >= 1 && !didPhysicalClick && !typingSuppressedSession && !palmDroppedDuringSession {
             let tapDuration = ts - tipTapTapStartTime
             let validRestingCount: Bool = (deviceKind == .trackpad)
                 ? (restingCandidateCount == 1 || restingCandidateCount == 2)
@@ -488,7 +603,8 @@ private struct DeviceGestureTracker: Sendable {
         if deviceKind == .trackpad &&
             (activeCount == 3 || activeCount == 4) &&
             !didPhysicalClick &&
-            !typingSuppressedSession {
+            !typingSuppressedSession &&
+            !palmDroppedDuringSession {
             let heldDuration = ts - baselineStartTime
             let centroidDrift = hypotf(centroidX - baselineCentroidX, centroidY - baselineCentroidY)
             if heldDuration >= settings.holdMinDuration &&
@@ -512,6 +628,7 @@ private struct DeviceGestureTracker: Sendable {
     ) -> RecognitionMatch? {
         guard !didPhysicalClick,
               !typingSuppressedSession,
+              !palmDroppedDuringSession,
               duration >= 0.008,
               duration <= settings.tapMaxDuration,
               maxSessionDisplacement <= settings.tapMaxMovement else {

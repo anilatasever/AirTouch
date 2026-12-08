@@ -307,4 +307,35 @@ struct GestureEngineTests {
             systemPreferences: lockedPrefs
         ) == nil)
     }
+
+    @Test("Multiple simultaneous trackpads (different deviceIDs) maintain completely isolated gesture state")
+    func multiTrackpadPerDeviceIsolation() {
+        var engine = GestureEngine()
+
+        func frameForDevice(_ devID: UInt64, t: Double, fingers: [(Int32, Float, Float, TouchPhase)]) -> FilteredTouchFrame {
+            let pts = fingers.map {
+                TouchPoint(identifier: $0.0, phase: $0.3, x: $0.1, y: $0.2, majorAxis: 7.0, minorAxis: 6.0)
+            }
+            let f = TouchFrame(deviceID: devID, deviceKind: .trackpad, timestamp: t, points: pts)
+            return FilteredTouchFrame(frame: f, rejectedPalmCount: 0, isTypingSuppressed: false)
+        }
+
+        // Built-in trackpad (deviceID=10) has 1 resting finger with pathIndex=1 and gets a physical click
+        #expect(engine.process(frameForDevice(10, t: 1.00, fingers: [(1, 0.50, 0.50, .makeTouch)])) == nil)
+        engine.notifyPhysicalClick(deviceKind: .trackpad, deviceID: 10)
+
+        // External Magic Trackpad (deviceID=20) simultaneously performs a clean 3-finger tap reusing pathIndex 1,2,3
+        let extDown: [(Int32, Float, Float, TouchPhase)] = [
+            (1, 0.35, 0.50, .makeTouch),
+            (2, 0.50, 0.50, .makeTouch),
+            (3, 0.65, 0.50, .makeTouch)
+        ]
+        #expect(engine.process(frameForDevice(20, t: 1.02, fingers: extDown)) == nil)
+        #expect(engine.process(frameForDevice(10, t: 1.05, fingers: [(1, 0.50, 0.50, .touching)])) == nil)
+        let extMatch = engine.process(frameForDevice(20, t: 1.09, fingers: []))
+        #expect(extMatch?.primary == .trackpadTap(fingers: 3))
+
+        // Lifting built-in trackpad finger afterward must NOT fire anything (its own physical click suppressed it)
+        #expect(engine.process(frameForDevice(10, t: 1.12, fingers: [])) == nil)
+    }
 }

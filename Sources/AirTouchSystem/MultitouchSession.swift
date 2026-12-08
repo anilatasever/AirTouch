@@ -75,7 +75,6 @@ public final class MultitouchSession: @unchecked Sendable {
     private var ruleMatcher = RuleMatcher(rules: [])
     private var systemPreferences = SystemTrackpadPreferences.readCurrent()
     private var currentConfig = AirTouchConfig.defaultConfig()
-    private var isPausedFlag = false
     private var lastVisualizerEmitTime: Double = 0
     private var minSeenX: Float = 0.5
     private var maxSeenX: Float = 0.5
@@ -94,6 +93,8 @@ public final class MultitouchSession: @unchecked Sendable {
         var triggerCallback: TriggerCallback?
         var stateChangeCallback: StateChangeCallback?
         var lastTrigger: TriggerEventSummary?
+        var lastConfigSaveError: String?
+        var secureInputActive: Bool = false
     }
 
     private let shared = OSAllocatedUnfairLock(initialState: SharedState())
@@ -113,7 +114,20 @@ public final class MultitouchSession: @unchecked Sendable {
         self.shared.withLock { st in
             st.config = loaded
             st.systemPrefs = self.systemPreferences
+            st.secureInputActive = SecurityContextGuard.isSecureInputActive()
         }
+        Self.syncBridgePalmFilter(loaded.palmRejection)
+    }
+
+    private static func syncBridgePalmFilter(_ cfg: PalmRejectionConfig) {
+        at_bridge_set_palm_filter(
+            ATPalmFilterParams(
+                enabled: cfg.enabled,
+                maxMajorAxis: cfg.maxMajorAxis,
+                maxMinorAxis: cfg.maxMinorAxis,
+                edgeExclusionWidth: cfg.edgeExclusionWidth
+            )
+        )
     }
 
     @MainActor
@@ -160,10 +174,10 @@ public final class MultitouchSession: @unchecked Sendable {
         refreshAttachedDevices()
 
         let tap = ClickTapManager(
-            onPhysicalClick: { [weak self] deviceKind in
+            onPhysicalClick: { [weak self] deviceKind, deviceID in
                 guard let self else { return }
                 self.engineQueue.async {
-                    self.gestureEngine.notifyPhysicalClick(deviceKind: deviceKind)
+                    self.gestureEngine.notifyPhysicalClick(deviceKind: deviceKind, deviceID: deviceID)
                 }
             },
             onTriggerClick: { [weak self] trigger in
@@ -179,7 +193,11 @@ public final class MultitouchSession: @unchecked Sendable {
         let monitor = DeviceMonitor(
             onWillSleep: { [weak self] in
                 guard let self else { return }
-                at_bridge_stop()
+                // Suspend (not full stop) so C bridge preserves registered frame/status callbacks for wake reload!
+                at_bridge_suspend()
+                self.engineQueue.async { [weak self] in
+                    self?.gestureEngine.reset()
+                }
                 self.lifecycleLock.lock()
                 let currentTap = self.clickTap
                 self.lifecycleLock.unlock()
@@ -235,6 +253,10 @@ public final class MultitouchSession: @unchecked Sendable {
         }
     }
 
+    deinit {
+        stop()
+    }
+
     public func reloadDevicesAndPermissions() {
         reconcileExpiredPauseIfNeeded()
         refreshSystemPreferences()
@@ -262,7 +284,11 @@ public final class MultitouchSession: @unchecked Sendable {
 
     public func refreshSystemPreferences() {
         let prefs = SystemTrackpadPreferences.readCurrent()
-        shared.withLock { $0.systemPrefs = prefs }
+        let secInput = SecurityContextGuard.isSecureInputActive()
+        shared.withLock { st in
+            st.systemPrefs = prefs
+            st.secureInputActive = secInput
+        }
         engineQueue.async { [weak self] in
             self?.systemPreferences = prefs
         }
@@ -283,6 +309,7 @@ public final class MultitouchSession: @unchecked Sendable {
         }
 
         shared.withLock { $0.config = newConfig }
+        Self.syncBridgePalmFilter(newConfig.palmRejection)
         engineQueue.async { [weak self] in
             guard let self else { return }
             self.currentConfig = newConfig
@@ -295,8 +322,14 @@ public final class MultitouchSession: @unchecked Sendable {
             )
         }
         if persist {
-            configQueue.async {
-                try? ConfigStore.save(newConfig)
+            configQueue.async { [weak self] in
+                do {
+                    try ConfigStore.save(newConfig)
+                    self?.shared.withLock { $0.lastConfigSaveError = nil }
+                } catch {
+                    self?.shared.withLock { $0.lastConfigSaveError = "\(error)" }
+                    self?.notifyStateChange()
+                }
             }
         }
         notifyStateChange()
@@ -326,10 +359,8 @@ public final class MultitouchSession: @unchecked Sendable {
             configQueue.asyncAfter(deadline: .now() + delay, execute: work)
         }
 
-        let paused = mode.isPaused
-        engineQueue.async { [weak self] in
-            self?.isPausedFlag = paused
-            if paused {
+        if mode.isPaused {
+            engineQueue.async { [weak self] in
                 self?.gestureEngine.reset()
             }
         }
@@ -360,6 +391,31 @@ public final class MultitouchSession: @unchecked Sendable {
         shared.withLock { $0.lastTrigger }
     }
 
+    public func consumeConfigSaveError() -> String? {
+        shared.withLock { st in
+            let err = st.lastConfigSaveError
+            st.lastConfigSaveError = nil
+            return err
+        }
+    }
+
+    public func getSecureInputActive() -> Bool {
+        shared.withLock { $0.secureInputActive }
+    }
+
+    private func updateSecureInputIndicator(_ active: Bool) {
+        let changed = shared.withLock { st -> Bool in
+            if st.secureInputActive != active {
+                st.secureInputActive = active
+                return true
+            }
+            return false
+        }
+        if changed {
+            notifyStateChange()
+        }
+    }
+
     // MARK: - Hot Path Processing
 
     private func enqueueRawFrame(_ raw: ATRawFrame) {
@@ -373,7 +429,10 @@ public final class MultitouchSession: @unchecked Sendable {
 
         // Synchronous lock-free check against ClickTap timestamp so rapid click+lift never races across queues
         if at_bridge_seconds_since_last_click() < 0.16 {
-            gestureEngine.notifyPhysicalClick(deviceKind: frame.deviceKind)
+            let snap = at_bridge_get_atomic_snapshot()
+            if snap.lastDeviceID == 0 || snap.lastDeviceID == frame.deviceID {
+                gestureEngine.notifyPhysicalClick(deviceKind: frame.deviceKind, deviceID: frame.deviceID)
+            }
         }
 
         // Read seconds since last keyboard press WITHOUT tapping keyboard or requesting Input Monitoring
@@ -413,16 +472,28 @@ public final class MultitouchSession: @unchecked Sendable {
 
         let recognizeWallClock = CFAbsoluteTimeGetCurrent()
         let appSnap = frontmostMonitor.currentSnapshot()
-        let isFS = ruleMatcher.pauseInFullScreen
-            ? FrontmostAppMonitor.isFrontmostAppFullScreen(pid: appSnap.processID)
-            : false
+        // Never fire gestures while Secure Event Input is active or a macOS security/auth UI is frontmost
+        let secActive = SecurityContextGuard.isSecureInputActive()
+        updateSecureInputIndicator(secActive)
+        guard !secActive && !SecurityContextGuard.isProtectedSecurityApp(appSnap.bundleID) else {
+            return
+        }
+
+        let isFS: Bool
+        if ruleMatcher.pauseInFullScreen {
+            let detectedFS = FrontmostAppMonitor.isFrontmostAppFullScreen(pid: appSnap.processID)
+            frontmostMonitor.updateCachedFullScreen(detectedFS)
+            isFS = detectedFS
+        } else {
+            isFS = false
+        }
 
         let currentPaused = shared.withLock { $0.pauseMode.isPaused }
         guard let matchedRule = ruleMatcher.match(
             recognition: recognition,
             frontmostBundleID: appSnap.bundleID,
             isFullScreen: isFS,
-            isPaused: isPausedFlag && currentPaused,
+            isPaused: currentPaused,
             systemPreferences: systemPreferences
         ) else {
             return
@@ -432,14 +503,22 @@ public final class MultitouchSession: @unchecked Sendable {
     }
 
     /// Synchronous decision for ClickTap (runs on ClickTap RunLoop thread) to know whether to suppress mouseDown.
+    /// Never performs blocking AX/WindowServer IPC on the event tap thread (uses cached fullscreen state).
     private func handlePhysicalClickTriggerSync(_ trigger: GestureTrigger) -> Bool {
         let (cfg, prefs, pauseMode) = shared.withLock { ($0.config, $0.systemPrefs, $0.pauseMode) }
         guard !pauseMode.isPaused else { return false }
 
         let appSnap = frontmostMonitor.currentSnapshot()
-        let isFS = cfg.pauseInFullScreen
-            ? FrontmostAppMonitor.isFrontmostAppFullScreen(pid: appSnap.processID)
-            : false
+        let secActive = SecurityContextGuard.isSecureInputActive()
+        updateSecureInputIndicator(secActive)
+        guard !secActive && !SecurityContextGuard.isProtectedSecurityApp(appSnap.bundleID) else {
+            return false
+        }
+
+        let isFS = cfg.pauseInFullScreen ? frontmostMonitor.cachedFullScreenState() : false
+        if cfg.pauseInFullScreen {
+            frontmostMonitor.refreshFullScreenAsync(for: appSnap.processID)
+        }
 
         let matcher = RuleMatcher(
             rules: cfg.rules,

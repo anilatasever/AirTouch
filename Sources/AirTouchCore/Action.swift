@@ -92,18 +92,44 @@ public enum Action: Codable, Sendable, Equatable, Hashable {
     case openURL(String)
     case runShortcut(name: String)
 
+    private static func containsForbiddenControlOrSpoofingScalar(_ raw: String) -> Bool {
+        for scalar in raw.unicodeScalars {
+            let v = scalar.value
+            if v < 0x20 || v == 0x7F || (v >= 0x80 && v <= 0x9F) ||
+               v == 0x061C || // Arabic Letter Mark (BiDi)
+               v == 0xFEFF || // BOM / ZWNBSP
+               (v >= 0x200B && v <= 0x200F) || // Zero-width & LRM/RLM
+               (v >= 0x2028 && v <= 0x202E) || // Line/Para sep & BiDi overrides/embeddings
+               (v >= 0x2060 && v <= 0x2069) {  // Word Joiner, invisible ops & BiDi isolates
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func trimPlainSpaces(_ raw: String) -> String {
+        var start = raw.startIndex
+        var end = raw.endIndex
+        while start < end && raw[start] == " " {
+            start = raw.index(after: start)
+        }
+        while end > start && raw[raw.index(before: end)] == " " {
+            end = raw.index(before: end)
+        }
+        return String(raw[start..<end])
+    }
+
     /// Validates an HTTP/HTTPS URL strictly. Rejects file:, javascript:, data:, custom schemes,
-    /// control characters, backslashes (RFC3986 vs WHATWG parser differential), invalid ports,
+    /// control characters (including leading/trailing CR/LF/TAB/NUL), C1 controls, zero-width & BiDi chars,
+    /// backslashes (RFC3986 vs WHATWG parser differential), malformed hosts, invalid ports,
     /// and embedded user/password credentials (phishing/confusion protection).
     public static func validatedURL(from raw: String) -> URL? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !containsForbiddenControlOrSpoofingScalar(raw) else { return nil }
+        let trimmed = trimPlainSpaces(raw)
         guard !trimmed.isEmpty, trimmed.count <= 2048 else { return nil }
         for scalar in trimmed.unicodeScalars {
             let v = scalar.value
-            if v < 0x21 || v == 0x7F || v == 0x5C || v == 0xFEFF ||
-               (v >= 0x200E && v <= 0x200F) ||
-               (v >= 0x202A && v <= 0x202E) ||
-               (v >= 0x2066 && v <= 0x2069) {
+            if v < 0x21 || v == 0x5C {
                 return nil
             }
         }
@@ -113,8 +139,22 @@ public enum Action: Codable, Sendable, Equatable, Hashable {
               components.user == nil,
               components.password == nil,
               let host = components.host,
-              !host.isEmpty else {
+              let encodedHost = components.percentEncodedHost,
+              !host.isEmpty,
+              !host.hasPrefix("."),
+              !host.hasSuffix("."),
+              !host.contains(".."),
+              !host.hasPrefix("-"),
+              !host.hasSuffix("-"),
+              !encodedHost.contains("%") else {
             return nil
+        }
+        // Reject any whitespace, control, or authority/path delimiter decoded into host
+        for scalar in host.unicodeScalars {
+            let v = scalar.value
+            if v <= 0x20 || v == 0x2F || v == 0x3F || v == 0x23 || v == 0x40 || v == 0x5C {
+                return nil
+            }
         }
         if let port = components.port, !(1...65535).contains(port) {
             return nil
@@ -127,19 +167,12 @@ public enum Action: Codable, Sendable, Equatable, Hashable {
         return url
     }
 
-    /// Validates user-visible labels (rule names, shortcut names) against control chars and Unicode BiDi spoofing.
+    /// Validates user-visible labels (rule names, shortcut names) against C0/C1 control chars,
+    /// zero-width invisible characters, and Unicode BiDi spoofing (Trojan Source class).
     public static func validatedDisplayLabel(_ raw: String, maxLength: Int) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !containsForbiddenControlOrSpoofingScalar(raw) else { return nil }
+        let trimmed = trimPlainSpaces(raw)
         guard !trimmed.isEmpty, trimmed.count <= maxLength else { return nil }
-        for scalar in trimmed.unicodeScalars {
-            let v = scalar.value
-            if v < 0x20 || v == 0x7F || v == 0xFEFF ||
-               (v >= 0x200E && v <= 0x200F) ||
-               (v >= 0x202A && v <= 0x202E) ||
-               (v >= 0x2066 && v <= 0x2069) {
-                return nil
-            }
-        }
         return trimmed
     }
 
@@ -155,7 +188,8 @@ public enum Action: Codable, Sendable, Equatable, Hashable {
 
     /// Validates a macOS reverse-DNS bundle identifier.
     public static func validatedBundleID(_ raw: String) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !containsForbiddenControlOrSpoofingScalar(raw) else { return nil }
+        let trimmed = trimPlainSpaces(raw)
         guard !trimmed.isEmpty, trimmed.count <= 256, trimmed.contains(".") else { return nil }
         guard !trimmed.hasPrefix("."), !trimmed.hasSuffix("."), !trimmed.contains("..") else { return nil }
         for scalar in trimmed.unicodeScalars {
@@ -187,5 +221,30 @@ public enum Action: Codable, Sendable, Equatable, Hashable {
     public var isShortcutExecution: Bool {
         if case .runShortcut = self { return true }
         return false
+    }
+
+    /// Actions that invoke external executables, open web links, or launch external apps
+    /// must remain disabled until explicitly reviewed & confirmed when imported from JSON.
+    public var requiresImportConfirmation: Bool {
+        switch self {
+        case .runShortcut, .openURL, .launchApp:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Unambiguous raw external target displayed in confirmation dialogs (anti-spoofing).
+    public var confirmationTargetDescription: String? {
+        switch self {
+        case .runShortcut(let name):
+            return "Apple Shortcuts: \"\(name)\""
+        case .openURL(let raw):
+            return "URL: \(raw)"
+        case .launchApp(let bundleID):
+            return "App Bundle ID: \(bundleID)"
+        default:
+            return nil
+        }
     }
 }
