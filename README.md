@@ -4,6 +4,8 @@
 
 **100% offline. Zero telemetry. Zero subscriptions. Hardened for security.**
 
+**Website:** [anilatasever.github.io/AirTouch](https://anilatasever.github.io/AirTouch/) · **Downloads:** [GitHub Releases](https://github.com/anilatasever/AirTouch/releases)
+
 > **Türkçe Özet:** AirTouch; macOS Trackpad, Magic Mouse ve standart fare hareketlerini güçlü aksiyonlara ve pencere yerleşimlerine bağlayan, tamamen çevrimdışı çalışan, Swift 6 + SwiftUI tabanlı yerli ve açık kaynak (GPLv3) bir macOS uygulamasıdır. Arayüzü hem **İngilizce** hem **Türkçe** destekler.
 
 ---

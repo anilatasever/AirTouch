@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AirTouch — Native macOS Multitouch Gestures &amp; Window Manager</title>
+  <meta name="description" content="Native Swift 6 macOS multitouch gesture engine &amp; window manager. Trackpad, Magic Mouse, 30+ window layouts, 100% offline, zero telemetry, open source (GPLv3)." />
+  <link rel="icon" type="image/png" href="icon.png" />
+  <style>
+    :root {
+      --bg: #090b10;
+      --bg-elev: #111520;
+      --bg-card: rgba(255, 255, 255, 0.035);
+      --border: rgba(255, 255, 255, 0.09);
+      --text: #f3f5fa;
+      --muted: #98a2b8;
+      --accent: #4f8cff;
+      --accent-2: #34d399;
+      --warn: #fbbf24;
+      --radius: 16px;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+      background:
+        radial-gradient(900px 500px at 50% -10%, rgba(79, 140, 255, 0.18), transparent 70%),
+        radial-gradient(600px 400px at 85% 20%, rgba(52, 211, 153, 0.08), transparent 70%),
+        var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: inherit; text-decoration: none; }
+    .wrap { max-width: 1040px; margin: 0 auto; padding: 0 24px; }
+
+    /* Nav */
+    nav {
+      position: sticky; top: 0; z-index: 20;
+      backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+      background: rgba(9, 11, 16, 0.72);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-inner {
+      display: flex; align-items: center; justify-content: space-between;
+      height: 64px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; }
+    .brand img { width: 28px; height: 28px; border-radius: 7px; }
+    .badge-ver {
+      font-size: 11px; font-weight: 600; color: var(--muted);
+      padding: 2px 8px; border-radius: 999px;
+      border: 1px solid var(--border); background: var(--bg-card);
+    }
+    .nav-links { display: flex; align-items: center; gap: 20px; font-size: 14px; color: var(--muted); }
+    .nav-links a:hover { color: var(--text); }
+    .lang-btn {
+      background: var(--bg-card); border: 1px solid var(--border); color: var(--text);
+      border-radius: 8px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .lang-btn:hover { border-color: rgba(255,255,255,0.22); }
+
+    /* Hero */
+    .hero { text-align: center; padding: 78px 0 56px; }
+    .hero-icon {
+      width: 84px; height: 84px; border-radius: 20px;
+      box-shadow: 0 20px 50px rgba(79, 140, 255, 0.28);
+      margin-bottom: 24px;
+    }
+    .pill {
+      display: inline-flex; align-items: center; gap: 8px;
+      font-size: 13px; color: #b7d0ff;
+      background: rgba(79, 140, 255, 0.12);
+      border: 1px solid rgba(79, 140, 255, 0.3);
+      padding: 5px 14px; border-radius: 999px; margin-bottom: 20px;
+    }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent-2); }
+    h1 {
+      font-size: clamp(34px, 5.5vw, 56px);
+      line-height: 1.08; letter-spacing: -0.03em; font-weight: 800;
+      max-width: 780px; margin: 0 auto 18px;
+    }
+    .sub {
+      font-size: clamp(16px, 2vw, 19px); color: var(--muted);
+      max-width: 640px; margin: 0 auto 32px;
+    }
+    .cta-row { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; margin-bottom: 18px; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 13px 22px; border-radius: 12px; font-size: 15px; font-weight: 600;
+      transition: transform 0.12s ease, opacity 0.12s ease, border-color 0.12s ease;
+    }
+    .btn:hover { transform: translateY(-1px); }
+    .btn-primary {
+      background: linear-gradient(180deg, #5d97ff, #3b7bff);
+      color: #fff; box-shadow: 0 10px 30px rgba(79, 140, 255, 0.35);
+    }
+    .btn-secondary {
+      background: var(--bg-card); border: 1px solid var(--border); color: var(--text);
+    }
+    .btn-secondary:hover { border-color: rgba(255,255,255,0.24); }
+    .meta-line { font-size: 13px; color: var(--muted); }
+
+    /* Stats Strip */
+    .stats {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px;
+      margin: 44px 0 64px;
+    }
+    .stat {
+      background: var(--bg-card); border: 1px solid var(--border);
+      border-radius: 14px; padding: 18px; text-align: center;
+    }
+    .stat strong { display: block; font-size: 22px; letter-spacing: -0.02em; }
+    .stat span { font-size: 13px; color: var(--muted); }
+
+    /* Sections */
+    section { padding: 48px 0; }
+    .sec-head { margin-bottom: 28px; }
+    .sec-head h2 { font-size: clamp(24px, 3.2vw, 34px); letter-spacing: -0.02em; margin-bottom: 8px; }
+    .sec-head p { color: var(--muted); max-width: 620px; }
+
+    /* Feature Grid */
+    .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+    .card {
+      background: var(--bg-card); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 22px;
+    }
+    .card h3 { font-size: 17px; margin-bottom: 8px; display: flex; align-items: center; gap: 8px; }
+    .card p { font-size: 14px; color: var(--muted); }
+
+    /* Security Box */
+    .sec-box {
+      background: linear-gradient(135deg, rgba(52, 211, 153, 0.08), rgba(79, 140, 255, 0.06));
+      border: 1px solid rgba(52, 211, 153, 0.25);
+      border-radius: 20px; padding: 30px;
+    }
+    .sec-list {
+      display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; margin-top: 20px;
+    }
+    .sec-item {
+      background: rgba(9, 11, 16, 0.55); border: 1px solid var(--border);
+      border-radius: 12px; padding: 14px 16px; font-size: 14px;
+    }
+    .sec-item strong { color: var(--accent-2); display: block; margin-bottom: 3px; }
+    .sec-item span { color: var(--muted); }
+
+    /* Install & Support */
+    .two-col { display: grid; grid-template-columns: 1.2fr 0.8fr; gap: 18px; }
+    .code-box {
+      background: #05070b; border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px 14px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px; color: #c7d7ff; overflow-x: auto; margin: 12px 0;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    }
+    .copy-btn {
+      background: rgba(255,255,255,0.08); border: 1px solid var(--border);
+      color: var(--text); border-radius: 6px; padding: 4px 9px; font-size: 12px; cursor: pointer;
+      white-space: nowrap;
+    }
+    .copy-btn:hover { background: rgba(255,255,255,0.16); }
+    .support-card {
+      background: linear-gradient(180deg, rgba(79, 140, 255, 0.14), rgba(79, 140, 255, 0.04));
+      border: 1px solid rgba(79, 140, 255, 0.35);
+      border-radius: var(--radius); padding: 24px;
+      display: flex; flex-direction: column; justify-content: space-between; gap: 16px;
+    }
+
+    /* Comparison */
+    table {
+      width: 100%; border-collapse: collapse; margin-top: 14px;
+      background: var(--bg-card); border: 1px solid var(--border); border-radius: 14px; overflow: hidden;
+      font-size: 14px;
+    }
+    th, td { padding: 13px 16px; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; background: rgba(255,255,255,0.02); }
+    tr:last-child td { border-bottom: none; }
+    .yes { color: var(--accent-2); font-weight: 600; }
+
+    footer {
+      border-top: 1px solid var(--border); padding: 30px 0 46px; margin-top: 40px;
+      color: var(--muted); font-size: 13px;
+      display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px;
+    }
+    footer a:hover { color: var(--text); }
+
+    @media (max-width: 820px) {
+      .stats, .grid, .sec-list, .two-col { grid-template-columns: 1fr; }
+      .nav-links a.hide-sm { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <nav>
+    <div class="wrap nav-inner">
+      <a class="brand" href="#">
+        <img src="icon.png" alt="AirTouch Icon" />
+        <span>AirTouch</span>
+        <span class="badge-ver">v2.0.0</span>
+      </a>
+      <div class="nav-links">
+        <a class="hide-sm" href="#features" data-en="Features" data-tr="Özellikler">Features</a>
+        <a class="hide-sm" href="#security" data-en="Security" data-tr="Güvenlik">Security</a>
+        <a class="hide-sm" href="#install" data-en="Install" data-tr="Kurulum">Install</a>
+        <a href="https://github.com/anilatasever/AirTouch" target="_blank" rel="noopener">GitHub</a>
+        <button class="lang-btn" id="langToggle" type="button">TR</button>
+      </div>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <section class="hero">
+      <img class="hero-icon" src="icon.png" alt="AirTouch App Icon" />
+      <div class="pill">
+        <span class="dot"></span>
+        <span data-en="100% Offline · Native Swift 6 · Open Source (GPLv3)"
+              data-tr="%100 Çevrimdışı · Yerli Swift 6 · Açık Kaynak (GPLv3)">
+          100% Offline · Native Swift 6 · Open Source (GPLv3)
+        </span>
+      </div>
+      <h1 data-en="Multitouch Gestures &amp; Window Management in One Fast Mac App."
+          data-tr="Multitouch Hareketleri ve Pencere Yönetimi Tek Hızlı Mac Uygulamasında.">
+        Multitouch Gestures &amp; Window Management in One Fast Mac App.
+      </h1>
+      <p class="sub"
+         data-en="Turn your MacBook Trackpad, Magic Mouse, and mouse buttons into a precision workflow engine — with 30+ window layouts, live gesture animations, and verifiable zero-network security."
+         data-tr="MacBook Trackpad, Magic Mouse ve fare tuşlarınızı yüksek hızlı bir kısayol motoruna dönüştürün — 30+ pencere yerleşimi, canlı hareket animasyonları ve doğrulanabilir sıfır-ağ güvenliğiyle.">
+        Turn your MacBook Trackpad, Magic Mouse, and mouse buttons into a precision workflow engine — with 30+ window layouts, live gesture animations, and verifiable zero-network security.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="https://github.com/anilatasever/AirTouch/releases/latest/download/AirTouch-v2.0.0-macOS-arm64.zip">
+          <span data-en="Download v2.0.0 Beta (Apple Silicon)" data-tr="v2.0.0 Beta İndir (Apple Silicon)">Download v2.0.0 Beta (Apple Silicon)</span>
+        </a>
+        <a class="btn btn-secondary" href="https://github.com/anilatasever/AirTouch" target="_blank" rel="noopener">
+          <span data-en="View Source on GitHub" data-tr="GitHub'da Kodu İncele">View Source on GitHub</span>
+        </a>
+      </div>
+      <div class="meta-line"
+           data-en="macOS 14+ · 2.2 MB zip · English &amp; Turkish UI · Free GPLv3 Beta"
+           data-tr="macOS 14+ · 2,2 MB zip · Türkçe ve İngilizce arayüz · Ücretsiz GPLv3 Beta">
+        macOS 14+ · 2.2 MB zip · English &amp; Turkish UI · Free GPLv3 Beta
+      </div>
+
+      <div class="stats">
+        <div class="stat">
+          <strong>2.2 MB</strong>
+          <span data-en="Native Swift 6 + C bridge" data-tr="Yerli Swift 6 + C köprüsü">Native Swift 6 + C bridge</span>
+        </div>
+        <div class="stat">
+          <strong>0 KB/s</strong>
+          <span data-en="Zero network frameworks" data-tr="Sıfır ağ kütüphanesi">Zero network frameworks</span>
+        </div>
+        <div class="stat">
+          <strong>30+</strong>
+          <span data-en="Window snap layouts" data-tr="Pencere yerleşim düzeni">Window snap layouts</span>
+        </div>
+        <div class="stat">
+          <strong>77 / 77</strong>
+          <span data-en="Tests + 22 security checks" data-tr="Test + 22 güvenlik doğrulaması">Tests + 22 security checks</span>
+        </div>
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="sec-head">
+        <h2 data-en="Everything you need. Nothing you don't." data-tr="İhtiyacınız olan her şey. Fazlası yok.">
+          Everything you need. Nothing you don't.
+        </h2>
+        <p data-en="Designed to replace separate gesture utilities and window managers with one crisp, native SwiftUI experience."
+           data-tr="Ayrı ayrı gesture ve pencere yönetimi uygulamalarının yerini tek, hafif ve modern bir SwiftUI deneyimiyle alır.">
+          Designed to replace separate gesture utilities and window managers with one crisp, native SwiftUI experience.
+        </p>
+      </div>
+      <div class="grid">
+        <div class="card">
+          <h3 data-en="Trackpad (2–5 Fingers)" data-tr="Trackpad (2–5 Parmak)">Trackpad (2–5 Fingers)</h3>
+          <p data-en="Taps, physical clicks, Tip-Taps (1+1, 2+1, 3+1), swipes, pinches, rotations, holds, and 4 interactive corner zones."
+             data-tr="Dokunma, tıklama, Tip-Tap (1+1, 2+1, 3+1), kaydırma, kıstırma, döndürme, basılı tutma ve 4 etkileşimli köşe bölgesi.">
+            Taps, physical clicks, Tip-Taps (1+1, 2+1, 3+1), swipes, pinches, rotations, holds, and 4 interactive corner zones.
+          </p>
+        </div>
+        <div class="card">
+          <h3 data-en="Magic Mouse &amp; Standard Mouse" data-tr="Magic Mouse ve Standart Fare">Magic Mouse &amp; Standard Mouse</h3>
+          <p data-en="Middle tap &amp; click, multi-finger swipes, Tip-Taps, extra buttons (B3–B5), and modifier clicks (fn, ⌃, ⌥, ⌘)."
+             data-tr="Orta dokunma ve tıklama, çok parmak kaydırma, Tip-Tap, yan fare tuşları (B3–B5) ve değiştirici tıklamalar (fn, ⌃, ⌥, ⌘).">
+            Middle tap &amp; click, multi-finger swipes, Tip-Taps, extra buttons (B3–B5), and modifier clicks (fn, ⌃, ⌥, ⌘).
+          </p>
+        </div>
+        <div class="card">
+          <h3 data-en="Full Window Tiling" data-tr="Tam Pencere Yönetimi">Full Window Tiling</h3>
+          <p data-en="Halves, quarters, thirds, sixths, multi-display moves, Drag-to-Snap previews, customizable gaps, undo stack, and global hotkeys."
+             data-tr="Yarım, çeyrek, üçte bir, altıda bir, çoklu ekran taşıma, Drag-to-Snap önizleme, boşluk ayarı, geri alma ve global kısayollar.">
+            Halves, quarters, thirds, sixths, multi-display moves, Drag-to-Snap previews, customizable gaps, undo stack, and global hotkeys.
+          </p>
+        </div>
+        <div class="card">
+          <h3 data-en="Visual Rule Studio" data-tr="Görsel Kural Stüdyosu">Visual Rule Studio</h3>
+          <p data-en="Live hover gesture animations, Apple keycap shortcut recorder, per-app rules &amp; exclusions, and instant rule testing."
+             data-tr="Üzerine gelince oynayan canlı hareket animasyonları, Apple tuş başlığı kısayol kaydedici, uygulama bazlı kurallar ve anında test.">
+            Live hover gesture animations, Apple keycap shortcut recorder, per-app rules &amp; exclusions, and instant rule testing.
+          </p>
+        </div>
+        <div class="card">
+          <h3 data-en="Palm Rejection &amp; Visualizer" data-tr="Avuç İçi Reddi ve Görselleştirici">Palm Rejection &amp; Visualizer</h3>
+          <p data-en="Real-time Touch Visualizer, adjustable palm filtering, haptic feedback pulses, HUD overlays, and macOS system gesture conflict detection."
+             data-tr="Gerçek zamanlı Dokunma Görselleştirici, ayarlanabilir avuç içi filtresi, dokunsal geri bildirim, HUD ve macOS çakışma dedektörü.">
+            Real-time Touch Visualizer, adjustable palm filtering, haptic feedback pulses, HUD overlays, and macOS system gesture conflict detection.
+          </p>
+        </div>
+        <div class="card">
+          <h3 data-en="60+ Built-in Actions" data-tr="60+ Yerleşik Aksiyon">60+ Built-in Actions</h3>
+          <p data-en="Browser tabs, media &amp; brightness, Mission Control, app launcher, URLs, Apple Shortcuts, and safe Unicode text typing."
+             data-tr="Tarayıcı sekmeleri, medya ve parlaklık, Mission Control, uygulama başlatma, URL açma, Apple Kestirmeleri ve güvenli metin yazma.">
+            Browser tabs, media &amp; brightness, Mission Control, app launcher, URLs, Apple Shortcuts, and safe Unicode text typing.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section id="security">
+      <div class="sec-box">
+        <div class="sec-head" style="margin-bottom: 8px;">
+          <h2 data-en="Auditable Security — Not Blind Trust" data-tr="Kör Güven Değil, Doğrulanabilir Güvenlik">
+            Auditable Security — Not Blind Trust
+          </h2>
+          <p data-en="Accessibility tools have deep privileges on macOS. Every AirTouch release passes an automated 22-check binary &amp; source security audit."
+             data-tr="Erişilebilirlik araçları macOS'te geniş yetkilere sahiptir. Her AirTouch derlemesi 22 adımlı otomatik ikili ve kaynak kodu güvenlik testinden geçer.">
+            Accessibility tools have deep privileges on macOS. Every AirTouch release passes an automated 22-check binary &amp; source security audit.
+          </p>
+        </div>
+        <div class="sec-list">
+          <div class="sec-item">
+            <strong data-en="Zero Network Frameworks Linked" data-tr="Sıfır Ağ Kütüphanesi">Zero Network Frameworks Linked</strong>
+            <span data-en="Verified via otool -L &amp; nm -u: no CFNetwork, Network.framework, WebKit, or sockets."
+                  data-tr="otool -L ve nm -u ile doğrulanır: CFNetwork, Network.framework, WebKit veya soket yok.">
+              Verified via otool -L &amp; nm -u: no CFNetwork, Network.framework, WebKit, or sockets.
+            </span>
+          </div>
+          <div class="sec-item">
+            <strong data-en="Zero Global Keyboard Taps" data-tr="Sıfır Global Klavye Dinleme">Zero Global Keyboard Taps</strong>
+            <span data-en="Never registers keyDown/keyUp/flagsChanged CGEventTap masks. Cannot log keystrokes."
+                  data-tr="Asla global klavye CGEventTap maskesi kaydetmez. Tuş vuruşlarınızı okuyamaz.">
+              Never registers keyDown/keyUp/flagsChanged CGEventTap masks. Cannot log keystrokes.
+            </span>
+          </div>
+          <div class="sec-item">
+            <strong data-en="Secure Event Input Guard" data-tr="Güvenli Giriş Koruması">Secure Event Input Guard</strong>
+            <span data-en="Automatically suspends execution whenever password prompts or password managers are active."
+                  data-tr="Parola alanları veya parola yöneticileri aktif olduğunda otomatik olarak duraklatılır.">
+              Automatically suspends execution whenever password prompts or password managers are active.
+            </span>
+          </div>
+          <div class="sec-item">
+            <strong data-en="Hardened Runtime &amp; Empty Entitlements" data-tr="Hardened Runtime ve Boş Yetkiler">Hardened Runtime &amp; Empty Entitlements</strong>
+            <span data-en="ASan/UBSan/TSan tested, Clang Static Analyzer clean, TOCTOU-safe 0600 config storage."
+                  data-tr="ASan/UBSan/TSan testli, Clang Static Analyzer temiz, TOCTOU korumalı 0600 ayar dosyası.">
+              ASan/UBSan/TSan tested, Clang Static Analyzer clean, TOCTOU-safe 0600 config storage.
+            </span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="sec-head">
+        <h2 data-en="How AirTouch Compares" data-tr="Karşılaştırma">How AirTouch Compares</h2>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th></th>
+            <th>AirTouch</th>
+            <th>Multitouch + Rectangle Pro</th>
+            <th>BetterTouchTool</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-en="Trackpad + Magic Mouse Gestures" data-tr="Trackpad + Magic Mouse Hareketleri">Trackpad + Magic Mouse Gestures</td>
+            <td class="yes">✓</td>
+            <td>✓</td>
+            <td>✓</td>
+          </tr>
+          <tr>
+            <td data-en="Built-in 30+ Window Layouts" data-tr="Yerleşik 30+ Pencere Düzeni">Built-in 30+ Window Layouts</td>
+            <td class="yes">✓</td>
+            <td>✓ (2 apps)</td>
+            <td>✓</td>
+          </tr>
+          <tr>
+            <td data-en="Open Source &amp; Auditable (GPLv3)" data-tr="Açık Kaynak ve Denetlenebilir (GPLv3)">Open Source &amp; Auditable (GPLv3)</td>
+            <td class="yes">✓</td>
+            <td>—</td>
+            <td>—</td>
+          </tr>
+          <tr>
+            <td data-en="Zero Network Frameworks Linked" data-tr="Sıfır Ağ Kütüphanesi">Zero Network Frameworks Linked</td>
+            <td class="yes">✓</td>
+            <td>—</td>
+            <td>—</td>
+          </tr>
+          <tr>
+            <td data-en="Price" data-tr="Fiyat">Price</td>
+            <td class="yes" data-en="Free Beta (GPLv3)" data-tr="Ücretsiz Beta (GPLv3)">Free Beta (GPLv3)</td>
+            <td>~$30 combined</td>
+            <td>$12–$24</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="install">
+      <div class="two-col">
+        <div class="card">
+          <h3 data-en="Quick Install (Unsigned Indie Beta)" data-tr="Hızlı Kurulum (İmzasız Bağımsız Beta)">
+            Quick Install (Unsigned Indie Beta)
+          </h3>
+          <p data-en="Download the zip, move AirTouch.app to /Applications, and run once:"
+             data-tr="Zip dosyasını indirip AirTouch.app'i /Applications klasörüne taşıyın ve ilk açılışta şu yollardan birini kullanın:">
+            Download the zip, move AirTouch.app to /Applications, and run once:
+          </p>
+          <div class="code-box">
+            <code id="xattrCmd">xattr -cr /Applications/AirTouch.app</code>
+            <button class="copy-btn" type="button" onclick="copyCmd()" data-en="Copy" data-tr="Kopyala">Copy</button>
+          </div>
+          <p data-en="Or try opening AirTouch.app once, then go to System Settings → Privacy &amp; Security → Open Anyway. Prefer building from source? Run ./scripts/bundle.sh after cloning."
+             data-tr="Veya AirTouch.app'i bir kez açmayı deneyip Sistem Ayarları → Gizlilik ve Güvenlik → Yine de Aç seçeneğini kullanın. Kaynak koddan derlemek isterseniz klonlayıp ./scripts/bundle.sh çalıştırmanız yeterli.">
+            Or try opening AirTouch.app once, then go to System Settings → Privacy &amp; Security → Open Anyway. Prefer building from source? Run ./scripts/bundle.sh after cloning.
+          </p>
+        </div>
+
+        <div class="support-card">
+          <div>
+            <h3 style="margin-bottom: 8px;" data-en="Help Fund Apple Notarization" data-tr="Apple Noter Onayına Destek Olun">
+              Help Fund Apple Notarization
+            </h3>
+            <p style="font-size: 14px; color: var(--muted);"
+               data-en="AirTouch is built independently. Our first community milestone is funding the annual Apple Developer Program ($99/yr) for zero-warning Gatekeeper notarization and automatic updates."
+               data-tr="AirTouch bağımsız olarak geliştiriliyor. İlk topluluk hedefimiz, Gatekeeper uyarısız kurulum ve otomatik güncellemeler için yıllık Apple Developer Program ($99/yıl) ücretini karşılamak.">
+              AirTouch is built independently. Our first community milestone is funding the annual Apple Developer Program ($99/yr) for zero-warning Gatekeeper notarization and automatic updates.
+            </p>
+          </div>
+          <a class="btn btn-primary" style="justify-content: center;"
+             href="https://github.com/anilatasever/AirTouch" target="_blank" rel="noopener">
+            <span data-en="Star &amp; Follow on GitHub" data-tr="GitHub'da Yıldızla ve Takip Et">Star &amp; Follow on GitHub</span>
+          </a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="wrap">
+    <span>AirTouch © 2026 · GPL-3.0 License</span>
+    <div style="display:flex; gap:16px;">
+      <a href="https://github.com/anilatasever/AirTouch/blob/main/SECURITY.md" target="_blank" rel="noopener">SECURITY.md</a>
+      <a href="https://github.com/anilatasever/AirTouch/blob/main/LICENSE" target="_blank" rel="noopener">LICENSE</a>
+      <a href="https://github.com/anilatasever/AirTouch/issues" target="_blank" rel="noopener">Issues</a>
+    </div>
+  </footer>
+
+  <script>
+    let lang = navigator.language && navigator.language.toLowerCase().startsWith('tr') ? 'tr' : 'en';
+    function applyLang() {
+      document.documentElement.lang = lang;
+      document.querySelectorAll('[data-en]').forEach(el => {
+        el.textContent = el.getAttribute('data-' + lang);
+      });
+      document.getElementById('langToggle').textContent = lang === 'en' ? 'TR' : 'EN';
+    }
+    document.getElementById('langToggle').addEventListener('click', () => {
+      lang = lang === 'en' ? 'tr' : 'en';
+      applyLang();
+    });
+    function copyCmd() {
+      const text = document.getElementById('xattrCmd').textContent;
+      navigator.clipboard.writeText(text).then(() => {
+        const btn = document.querySelector('.copy-btn');
+        btn.textContent = lang === 'tr' ? 'Kopyalandı!' : 'Copied!';
+        setTimeout(() => { btn.textContent = lang === 'tr' ? 'Kopyala' : 'Copy'; }, 1500);
+      });
+    }
+    applyLang();
+  </script>
+</body>
+</html>
