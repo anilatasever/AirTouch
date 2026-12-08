@@ -92,8 +92,8 @@ struct ShortcutRecorderView: View {
     @StateObject private var recorder = ShortcutRecorderModel()
 
     var body: some View {
-        HStack(spacing: 10) {
-            Button(recorder.isRecording ? L10n.tr("shortcut.recording") : displayText) {
+        HStack(spacing: 8) {
+            Button {
                 if recorder.isRecording {
                     recorder.stop()
                 } else {
@@ -102,16 +102,61 @@ struct ShortcutRecorderView: View {
                         modifiers = mods
                     }
                 }
+            } label: {
+                HStack(spacing: 6) {
+                    if recorder.isRecording {
+                        Image(systemName: "record.circle.fill")
+                            .foregroundStyle(Color.accentColor)
+                            .font(.caption)
+                        Text(L10n.tr("shortcut.recording"))
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(Color.accentColor)
+                    } else if keyCode > 0x7F {
+                        Image(systemName: "keyboard")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(L10n.tr("shortcut.record"))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text(displayText)
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .tracking(1.2)
+                            .foregroundStyle(.primary)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .frame(minWidth: 168)
+                .background(
+                    recorder.isRecording
+                        ? Color.accentColor.opacity(0.14)
+                        : Color(nsColor: .controlBackgroundColor),
+                    in: RoundedRectangle(cornerRadius: 8)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(
+                            recorder.isRecording ? Color.accentColor : Color.secondary.opacity(0.28),
+                            lineWidth: recorder.isRecording ? 1.5 : 1
+                        )
+                )
             }
-            .buttonStyle(.bordered)
-            .frame(minWidth: 160)
+            .buttonStyle(.plain)
 
-            Button(L10n.tr("shortcut.clear")) {
-                recorder.stop()
-                keyCode = Self.emptyKeyCodeSentinel
-                modifiers = []
+            if keyCode <= 0x7F {
+                Button {
+                    recorder.stop()
+                    keyCode = Self.emptyKeyCodeSentinel
+                    modifiers = []
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                        .font(.callout)
+                }
+                .buttonStyle(.plain)
+                .help(L10n.tr("shortcut.clear"))
             }
-            .buttonStyle(.borderless)
         }
         .onDisappear {
             recorder.stop()

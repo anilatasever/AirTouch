@@ -4,14 +4,30 @@ import Combine
 import SwiftUI
 
 enum EditorActionCategory: String, CaseIterable, Identifiable {
-    case mouse, shortcut, media, desktop, browser, window, launchApp, openURL, runShortcut, typeText
+    case mouse, window, browser, desktop, media, shortcut, launchApp, openURL, runShortcut, typeText
     var id: String { rawValue }
+
+    var symbolName: String {
+        switch self {
+        case .mouse: return "computermouse.fill"
+        case .window: return "macwindow.on.rectangle"
+        case .browser: return "safari.fill"
+        case .desktop: return "sparkles.rectangle.stack"
+        case .media: return "speaker.wave.2.fill"
+        case .shortcut: return "keyboard"
+        case .launchApp: return "app.badge"
+        case .openURL: return "link"
+        case .runShortcut: return "bolt.fill"
+        case .typeText: return "text.cursor"
+        }
+    }
 }
 
 @MainActor
 private final class GestureEditorModel: ObservableObject {
     @Published var name: String = ""
     @Published var deviceKind: DeviceKind = .trackpad
+    @Published var gestureCategory: GestureCategory = .tap
     @Published var trigger: GestureTrigger = .trackpadTap(fingers: 3)
     @Published var category: EditorActionCategory = .mouse
     @Published var mouseKind: MouseClickKind = .middle
@@ -31,6 +47,7 @@ private final class GestureEditorModel: ObservableObject {
         if let rule = existingRule {
             self.name = rule.name
             self.deviceKind = rule.trigger.deviceKind
+            self.gestureCategory = rule.trigger.category
             self.trigger = rule.trigger
             self.scopeBundleID = rule.appBundleID ?? ""
             switch rule.action {
@@ -68,7 +85,9 @@ private final class GestureEditorModel: ObservableObject {
             }
         } else {
             self.deviceKind = initialDeviceKind
-            self.trigger = GestureTrigger.catalogTriggers(for: initialDeviceKind).first ?? .trackpadTap(fingers: 3)
+            let first = GestureTrigger.catalogTriggers(for: initialDeviceKind).first ?? .trackpadTap(fingers: 3)
+            self.trigger = first
+            self.gestureCategory = first.category
         }
     }
 
@@ -86,12 +105,48 @@ private final class GestureEditorModel: ObservableObject {
         case .typeText: return .typeText(typeTextContent)
         }
     }
+
+    func availableCategories(for device: DeviceKind) -> [GestureCategory] {
+        switch device {
+        case .trackpad:
+            return [.tap, .click, .tipTap, .swipe, .pinch, .rotate, .hold, .corner]
+        case .magicMouse:
+            return [.click, .tap, .tipTap, .swipe]
+        case .mouse:
+            return [.mouseButton, .click]
+        }
+    }
+
+    func triggersForCurrentCategory() -> [GestureTrigger] {
+        GestureTrigger.catalogTriggers(for: deviceKind).filter { $0.category == gestureCategory }
+    }
+
+    func selectDevice(_ newDevice: DeviceKind) {
+        deviceKind = newDevice
+        let cats = availableCategories(for: newDevice)
+        if !cats.contains(gestureCategory), let firstCat = cats.first {
+            gestureCategory = firstCat
+        }
+        let matching = triggersForCurrentCategory()
+        if !matching.contains(trigger), let firstTrigger = matching.first {
+            trigger = firstTrigger
+        }
+    }
+
+    func selectCategory(_ newCategory: GestureCategory) {
+        gestureCategory = newCategory
+        let matching = triggersForCurrentCategory()
+        if !matching.contains(trigger), let firstTrigger = matching.first {
+            trigger = firstTrigger
+        }
+    }
 }
 
 struct GestureEditorView: View {
     let existingRule: GestureRule?
     let initialDeviceKind: DeviceKind
     let systemPreferences: SystemTrackpadPreferences
+    let onOpenTrackpadSettings: (() -> Void)?
     let onSave: (GestureRule) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -101,11 +156,13 @@ struct GestureEditorView: View {
         existingRule: GestureRule?,
         initialDeviceKind: DeviceKind = .trackpad,
         systemPreferences: SystemTrackpadPreferences,
+        onOpenTrackpadSettings: (() -> Void)? = nil,
         onSave: @escaping (GestureRule) -> Void
     ) {
         self.existingRule = existingRule
         self.initialDeviceKind = initialDeviceKind
         self.systemPreferences = systemPreferences
+        self.onOpenTrackpadSettings = onOpenTrackpadSettings
         self.onSave = onSave
         self._model = StateObject(
             wrappedValue: GestureEditorModel(existingRule: existingRule, initialDeviceKind: initialDeviceKind)
@@ -114,10 +171,6 @@ struct GestureEditorView: View {
 
     private var conflictInfo: ConflictInfo {
         ConflictDetector.evaluate(trigger: model.trigger, preferences: systemPreferences)
-    }
-
-    private var triggersForDevice: [GestureTrigger] {
-        GestureTrigger.catalogTriggers(for: model.deviceKind)
     }
 
     private var canSave: Bool {
@@ -129,232 +182,717 @@ struct GestureEditorView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 10) {
-                Image(systemName: L10n.symbolName(for: model.trigger))
-                    .font(.title2)
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 36, height: 36)
-                    .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
+        VStack(spacing: 0) {
+            topHeaderBar
+            Divider()
+            nameAndScopeStrip
+            Divider()
+
+            // Main two-column visual studio workspace (ZERO giant screen-height dropdowns!)
+            HStack(spacing: 14) {
+                triggerStudioPanel
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                actionStudioPanel
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .padding(16)
+            .background(Color(nsColor: .windowBackgroundColor))
+
+            Divider()
+            footerBar
+        }
+        .frame(width: 840, height: 610)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    // MARK: - Top Live Preview Header
+
+    private var topHeaderBar: some View {
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(existingRule == nil ? L10n.tr("editor.titleNew") : L10n.tr("editor.titleEdit"))
-                    .font(.title3.bold())
-                Spacer()
+                    .font(.system(size: 16, weight: .bold))
+                Text(L10n.tr("editor.previewTitle"))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
 
-            Form {
-                if existingRule?.requiresManualConfirmation == true {
-                    Label(L10n.tr("confirm.warningEditor"), systemImage: "exclamationmark.shield.fill")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
+            Spacer()
+
+            // Live Trigger -> Action visual badge
+            HStack(spacing: 10) {
+                HStack(spacing: 6) {
+                    Image(systemName: L10n.symbolName(for: model.trigger))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                    Text(model.trigger.fingerCountBadge)
+                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(Color.accentColor, in: Capsule())
+                    Text(L10n.shortLabel(for: model.trigger))
+                        .font(.callout.weight(.semibold))
+                        .lineLimit(1)
                 }
 
-                Section(L10n.tr("editor.sectionGeneral")) {
-                    TextField(L10n.tr("editor.nameLabel"), text: $model.name, prompt: Text(L10n.tr("editor.namePlaceholder")))
+                Image(systemName: "arrow.right")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.secondary)
 
-                    Picker(L10n.tr("editor.deviceLabel"), selection: $model.deviceKind) {
-                        Text(L10n.tr("editor.device.trackpad")).tag(DeviceKind.trackpad)
-                        Text(L10n.tr("editor.device.magicMouse")).tag(DeviceKind.magicMouse)
-                        Text(L10n.tr("editor.device.mouse")).tag(DeviceKind.mouse)
+                HStack(spacing: 6) {
+                    if case .window(let winAct) = model.builtAction {
+                        WindowLayoutIcon(action: winAct)
+                            .frame(width: 20, height: 14)
+                    } else {
+                        Image(systemName: L10n.symbolName(for: model.builtAction))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
                     }
-                    .pickerStyle(.segmented)
-                    .onChange(of: model.deviceKind) { _, newKind in
-                        if model.trigger.deviceKind != newKind,
-                           let first = GestureTrigger.catalogTriggers(for: newKind).first {
-                            model.trigger = first
+                    Text(L10n.label(for: model.builtAction))
+                        .font(.callout.weight(.semibold))
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(Color.accentColor.opacity(0.32), lineWidth: 1)
+            )
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 13)
+    }
+
+    // MARK: - Name & App Scope Strip
+
+    private var nameAndScopeStrip: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "tag")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                TextField(L10n.tr("editor.namePlaceholder"), text: $model.name)
+                    .textFieldStyle(.plain)
+                if !model.name.isEmpty {
+                    Button {
+                        model.name = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                            .font(.caption)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(Color.secondary.opacity(0.22), lineWidth: 1)
+            )
+
+            // Clean App Scope selector
+            Menu {
+                Button {
+                    model.scopeBundleID = ""
+                } label: {
+                    Label(L10n.tr("common.global"), systemImage: "globe")
+                }
+                Divider()
+                Button {
+                    if let picked = AppLookup.pickApplicationBundleID() {
+                        model.scopeBundleID = picked
+                    }
+                } label: {
+                    Label(L10n.tr("common.chooseApp"), systemImage: "folder")
+                }
+                let running = AppLookup.runningRegularApps()
+                if !running.isEmpty {
+                    Divider()
+                    ForEach(running, id: \.bundleID) { item in
+                        Button(item.name) {
+                            model.scopeBundleID = item.bundleID
                         }
-                    }
-
-                    Picker(L10n.tr("editor.triggerLabel"), selection: $model.trigger) {
-                        ForEach(triggersForDevice, id: \.self) { t in
-                            let c = ConflictDetector.evaluate(trigger: t, preferences: systemPreferences)
-                            let suffix = c.severity == .locked ? " [🔒]" : (c.severity == .warning ? " [⚠️]" : "")
-                            Text(L10n.label(for: t) + suffix).tag(t)
-                        }
-                    }
-
-                    if conflictInfo.severity != .none, let reasonKey = conflictInfo.reasonKey {
-                        Label(
-                            L10n.tr(reasonKey),
-                            systemImage: conflictInfo.severity == .locked ? "lock.fill" : "exclamationmark.triangle.fill"
-                        )
-                        .font(.caption)
-                        .foregroundStyle(conflictInfo.severity == .locked ? .red : .orange)
                     }
                 }
-
-                Section(L10n.tr("editor.actionDetailLabel")) {
-                    Picker(L10n.tr("editor.actionCategoryLabel"), selection: $model.category) {
-                        ForEach(EditorActionCategory.allCases) { cat in
-                            Text(L10n.tr("editor.cat.\(cat.rawValue)")).tag(cat)
-                        }
-                    }
-
-                    actionDetailFields
-                }
-
-                Section(L10n.tr("editor.scopeLabel")) {
-                    HStack(spacing: 8) {
-                        if let validScope = Action.validatedBundleID(model.scopeBundleID),
-                           let icon = AppLookup.icon(forBundleID: validScope) {
+            } label: {
+                HStack(spacing: 7) {
+                    if let validScope = Action.validatedBundleID(model.scopeBundleID) {
+                        if let icon = AppLookup.icon(forBundleID: validScope) {
                             Image(nsImage: icon)
                                 .resizable()
-                                .frame(width: 18, height: 18)
+                                .frame(width: 15, height: 15)
                         }
-                        TextField(
-                            "",
-                            text: $model.scopeBundleID,
-                            prompt: Text(L10n.tr("editor.scopePlaceholder"))
-                        )
-                        .labelsHidden()
+                        Text(AppLookup.displayName(forBundleID: validScope))
+                            .font(.callout.weight(.medium))
+                            .lineLimit(1)
+                    } else {
+                        Image(systemName: "globe")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(L10n.tr("common.global"))
+                            .font(.callout)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6.5)
+                .frame(width: 210)
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(Color.secondary.opacity(0.22), lineWidth: 1)
+                )
+            }
+            .menuStyle(.borderlessButton)
+            .frame(width: 210)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.35))
+    }
 
-                        Menu(L10n.tr("common.chooseApp")) {
-                            Button(L10n.tr("common.global")) {
-                                model.scopeBundleID = ""
-                            }
-                            Divider()
-                            Button(L10n.tr("common.chooseApp")) {
-                                if let picked = AppLookup.pickApplicationBundleID() {
-                                    model.scopeBundleID = picked
-                                }
-                            }
-                            let running = AppLookup.runningRegularApps()
-                            if !running.isEmpty {
-                                Divider()
-                                ForEach(running, id: \.bundleID) { item in
-                                    Button(item.name) {
-                                        model.scopeBundleID = item.bundleID
-                                    }
-                                }
-                            }
+    // MARK: - Left Panel: Visual Trigger Picker
+
+    private var triggerStudioPanel: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            HStack {
+                Text(L10n.tr("editor.stepTrigger"))
+                    .font(.headline)
+                Spacer()
+            }
+
+            // Clean Device Segmented Pills
+            HStack(spacing: 6) {
+                devicePill(.trackpad, icon: "rectangle.and.hand.point.up.left", title: L10n.tr("editor.device.trackpad"))
+                devicePill(.magicMouse, icon: "magicmouse", title: L10n.tr("editor.device.magicMouse"))
+                devicePill(.mouse, icon: "computermouse", title: L10n.tr("editor.device.mouse"))
+            }
+
+            // Gesture Category Pill Grid
+            let cats = model.availableCategories(for: model.deviceKind)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 82), spacing: 6)], spacing: 6) {
+                ForEach(cats, id: \.self) { cat in
+                    let isSelected = model.gestureCategory == cat
+                    Button {
+                        model.selectCategory(cat)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: L10n.symbolName(for: cat))
+                                .font(.caption2.weight(.semibold))
+                            Text(L10n.tr("editor.gcat.\(cat.rawValue)"))
+                                .font(.caption.weight(isSelected ? .semibold : .medium))
+                                .lineLimit(1)
                         }
-                        .frame(width: 145)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity)
+                        .foregroundStyle(isSelected ? .white : .primary)
+                        .background(
+                            isSelected ? Color.accentColor : Color(nsColor: .windowBackgroundColor),
+                            in: RoundedRectangle(cornerRadius: 7)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7)
+                                .strokeBorder(isSelected ? Color.accentColor : Color.secondary.opacity(0.20), lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Divider()
+
+            // Selectable Visual Gesture Tiles
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                    ForEach(model.triggersForCurrentCategory(), id: \.self) { t in
+                        triggerTile(t)
                     }
                 }
+                .padding(.vertical, 2)
             }
-            .formStyle(.grouped)
 
-            HStack {
-                Spacer()
-                Button(L10n.tr("common.cancel")) { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button(L10n.tr("common.save")) {
-                    let trimmedScope = model.scopeBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let autoName = String("\(L10n.label(for: model.trigger)) → \(L10n.label(for: model.builtAction))".prefix(120))
-                    let finalName = GestureRule.validatedName(model.name) ?? autoName
-
-                    // Preserve confirmation lock for imported external rules so editing/saving cannot bypass
-                    // the explicit anti-spoofing confirmation prompt in GestureListView.
-                    let preserveConfirmation = existingRule?.requiresManualConfirmation ?? false
-                    let rule = GestureRule(
-                        id: existingRule?.id ?? UUID(),
-                        name: finalName,
-                        trigger: model.trigger,
-                        action: model.builtAction,
-                        appBundleID: trimmedScope.isEmpty ? nil : trimmedScope,
-                        isEnabled: !preserveConfirmation && conflictInfo.severity != .locked && (existingRule?.isEnabled ?? true),
-                        requiresManualConfirmation: preserveConfirmation
-                    )
-                    onSave(rule)
-                    dismiss()
+            if conflictInfo.severity != .none, let reasonKey = conflictInfo.reasonKey {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: conflictInfo.severity == .locked ? "lock.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(conflictInfo.severity == .locked ? .red : .orange)
+                        .font(.caption)
+                        .padding(.top, 1)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(L10n.tr(reasonKey))
+                            .font(.caption2)
+                            .foregroundStyle(conflictInfo.severity == .locked ? .red : .orange)
+                        if conflictInfo.severity == .locked, let openSettings = onOpenTrackpadSettings {
+                            Button(L10n.tr("common.openTrackpadSettings"), action: openSettings)
+                                .buttonStyle(.link)
+                                .font(.caption2.weight(.semibold))
+                        }
+                    }
+                    Spacer(minLength: 0)
                 }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
-                .disabled(!canSave)
+                .padding(9)
+                .background(
+                    (conflictInfo.severity == .locked ? Color.red : Color.orange).opacity(0.10),
+                    in: RoundedRectangle(cornerRadius: 8)
+                )
             }
         }
-        .padding(20)
-        .frame(width: 580, height: 520)
+        .padding(14)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(Color.secondary.opacity(0.18), lineWidth: 1)
+        )
+    }
+
+    private func devicePill(_ kind: DeviceKind, icon: String, title: String) -> some View {
+        let selected = model.deviceKind == kind
+        return Button {
+            model.selectDevice(kind)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.caption.weight(.medium))
+                Text(title)
+                    .font(.caption.weight(selected ? .semibold : .medium))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity)
+            .foregroundStyle(selected ? Color.accentColor : .secondary)
+            .background(
+                selected ? Color.accentColor.opacity(0.14) : Color(nsColor: .windowBackgroundColor),
+                in: RoundedRectangle(cornerRadius: 8)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(selected ? Color.accentColor.opacity(0.65) : Color.secondary.opacity(0.18), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func triggerTile(_ t: GestureTrigger) -> some View {
+        let isSelected = model.trigger == t
+        let conflict = ConflictDetector.evaluate(trigger: t, preferences: systemPreferences)
+        let isLocked = conflict.severity == .locked
+        let isWarning = conflict.severity == .warning
+
+        return Button {
+            model.trigger = t
+        } label: {
+            HStack(spacing: 8) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 7)
+                        .fill(isSelected ? Color.accentColor.opacity(0.22) : Color.secondary.opacity(0.12))
+                        .frame(width: 30, height: 30)
+                    Image(systemName: L10n.symbolName(for: t))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(isLocked ? .red.opacity(0.8) : (isSelected ? Color.accentColor : .primary))
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.shortLabel(for: t))
+                        .font(.caption.weight(isSelected ? .semibold : .medium))
+                        .foregroundStyle(isLocked ? .secondary : .primary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    Text(t.fingerCountBadge)
+                        .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer(minLength: 2)
+
+                if isLocked {
+                    Image(systemName: "lock.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                } else if isWarning {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                } else if isSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                isSelected ? Color.accentColor.opacity(0.12) : Color(nsColor: .windowBackgroundColor),
+                in: RoundedRectangle(cornerRadius: 9)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 9)
+                    .strokeBorder(
+                        isSelected ? Color.accentColor : (isLocked ? Color.red.opacity(0.25) : Color.secondary.opacity(0.16)),
+                        lineWidth: isSelected ? 1.5 : 1
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Right Panel: Visual Action Picker
+
+    private var actionStudioPanel: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            HStack {
+                Text(L10n.tr("editor.stepAction"))
+                    .font(.headline)
+                Spacer()
+            }
+
+            // 2-row crisp Action Category pills
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 5), spacing: 6) {
+                ForEach(EditorActionCategory.allCases) { cat in
+                    let isSelected = model.category == cat
+                    Button {
+                        model.category = cat
+                    } label: {
+                        VStack(spacing: 3) {
+                            Image(systemName: cat.symbolName)
+                                .font(.system(size: 13, weight: .semibold))
+                            Text(L10n.tr("editor.acat.\(cat.rawValue)"))
+                                .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
+                                .lineLimit(1)
+                        }
+                        .padding(.vertical, 7)
+                        .padding(.horizontal, 4)
+                        .frame(maxWidth: .infinity)
+                        .foregroundStyle(isSelected ? .white : .primary)
+                        .background(
+                            isSelected ? Color.accentColor : Color(nsColor: .windowBackgroundColor),
+                            in: RoundedRectangle(cornerRadius: 8)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .strokeBorder(isSelected ? Color.accentColor : Color.secondary.opacity(0.18), lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Divider()
+
+            actionDetailWorkspace
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .padding(14)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(Color.secondary.opacity(0.18), lineWidth: 1)
+        )
     }
 
     @ViewBuilder
-    private var actionDetailFields: some View {
+    private var actionDetailWorkspace: some View {
         switch model.category {
         case .mouse:
-            Picker(L10n.tr("editor.cat.mouse"), selection: $model.mouseKind) {
-                ForEach(MouseClickKind.allCases, id: \.self) { k in
-                    Text(L10n.label(for: .mouseClick(k))).tag(k)
-                }
-            }
-        case .shortcut:
-            ShortcutRecorderView(keyCode: $model.shortcutKeyCode, modifiers: $model.shortcutModifiers)
-        case .media:
-            Picker(L10n.tr("editor.cat.media"), selection: $model.mediaAction) {
-                ForEach(MediaAction.allCases, id: \.self) { m in
-                    Text(L10n.label(for: .media(m))).tag(m)
-                }
-            }
-        case .desktop:
-            Picker(L10n.tr("editor.cat.desktop"), selection: $model.desktopAction) {
-                ForEach(DesktopAction.allCases, id: \.self) { d in
-                    Text(L10n.label(for: .desktop(d))).tag(d)
-                }
-            }
-        case .browser:
-            Picker(L10n.tr("editor.cat.browser"), selection: $model.browserAction) {
-                ForEach(BrowserAction.allCases, id: \.self) { b in
-                    Text(L10n.label(for: .browser(b))).tag(b)
-                }
-            }
-        case .window:
-            Picker(L10n.tr("editor.cat.window"), selection: $model.windowAction) {
-                ForEach(WindowAction.allCases, id: \.self) { w in
-                    Text(L10n.label(for: .window(w))).tag(w)
-                }
-            }
-        case .launchApp:
-            HStack(spacing: 8) {
-                if let validID = Action.validatedBundleID(model.appBundleIDText),
-                   let icon = AppLookup.icon(forBundleID: validID) {
-                    Image(nsImage: icon)
-                        .resizable()
-                        .frame(width: 18, height: 18)
-                }
-                TextField(
-                    "",
-                    text: $model.appBundleIDText,
-                    prompt: Text(L10n.tr("editor.appBundlePlaceholder"))
-                )
-                .labelsHidden()
-                Button(L10n.tr("common.chooseApp")) {
-                    if let picked = AppLookup.pickApplicationBundleID() {
-                        model.appBundleIDText = picked
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                    ForEach(MouseClickKind.allCases, id: \.self) { k in
+                        actionOptionTile(
+                            title: L10n.label(for: .mouseClick(k)),
+                            symbol: L10n.symbolName(for: .mouseClick(k)),
+                            isSelected: model.mouseKind == k
+                        ) {
+                            model.mouseKind = k
+                        }
                     }
                 }
+                .padding(.vertical, 2)
             }
+
+        case .window:
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                    ForEach(WindowAction.allCases, id: \.self) { w in
+                        let isSelected = model.windowAction == w
+                        Button {
+                            model.windowAction = w
+                        } label: {
+                            HStack(spacing: 8) {
+                                WindowLayoutIcon(action: w)
+                                    .frame(width: 24, height: 17)
+                                Text(L10n.label(for: .window(w)))
+                                    .font(.caption.weight(isSelected ? .semibold : .medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 2)
+                                if isSelected {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                isSelected ? Color.accentColor.opacity(0.12) : Color(nsColor: .windowBackgroundColor),
+                                in: RoundedRectangle(cornerRadius: 8)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .strokeBorder(isSelected ? Color.accentColor : Color.secondary.opacity(0.16), lineWidth: isSelected ? 1.5 : 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+
+        case .browser:
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                    ForEach(BrowserAction.allCases, id: \.self) { b in
+                        actionOptionTile(
+                            title: L10n.label(for: .browser(b)),
+                            symbol: L10n.symbolName(for: .browser(b)),
+                            isSelected: model.browserAction == b
+                        ) {
+                            model.browserAction = b
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+
+        case .desktop:
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                    ForEach(DesktopAction.allCases, id: \.self) { d in
+                        actionOptionTile(
+                            title: L10n.label(for: .desktop(d)),
+                            symbol: L10n.symbolName(for: .desktop(d)),
+                            isSelected: model.desktopAction == d
+                        ) {
+                            model.desktopAction = d
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+
+        case .media:
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                    ForEach(MediaAction.allCases, id: \.self) { m in
+                        actionOptionTile(
+                            title: L10n.label(for: .media(m)),
+                            symbol: L10n.symbolName(for: .media(m)),
+                            isSelected: model.mediaAction == m
+                        ) {
+                            model.mediaAction = m
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+
+        case .shortcut:
+            VStack(spacing: 14) {
+                Spacer()
+                Image(systemName: "keyboard")
+                    .font(.system(size: 32))
+                    .foregroundStyle(Color.accentColor.opacity(0.85))
+                Text(L10n.tr("editor.cat.shortcut"))
+                    .font(.headline)
+                ShortcutRecorderView(keyCode: $model.shortcutKeyCode, modifiers: $model.shortcutModifiers)
+                Spacer()
+            }
+            .frame(maxWidth: .infinity)
+            .padding(16)
+            .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+
+        case .launchApp:
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    if let validID = Action.validatedBundleID(model.appBundleIDText),
+                       let icon = AppLookup.icon(forBundleID: validID) {
+                        Image(nsImage: icon)
+                            .resizable()
+                            .frame(width: 20, height: 20)
+                    }
+                    TextField(L10n.tr("editor.appBundlePlaceholder"), text: $model.appBundleIDText)
+                        .textFieldStyle(.roundedBorder)
+                    Button(L10n.tr("common.chooseApp")) {
+                        if let picked = AppLookup.pickApplicationBundleID() {
+                            model.appBundleIDText = picked
+                        }
+                    }
+                    .controlSize(.small)
+                }
+
+                let running = AppLookup.runningRegularApps()
+                if !running.isEmpty {
+                    Text(L10n.tr("editor.runningApps"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    ScrollView {
+                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                            ForEach(running, id: \.bundleID) { item in
+                                let isSelected = model.appBundleIDText == item.bundleID
+                                Button {
+                                    model.appBundleIDText = item.bundleID
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        if let icon = AppLookup.icon(forBundleID: item.bundleID) {
+                                            Image(nsImage: icon)
+                                                .resizable()
+                                                .frame(width: 18, height: 18)
+                                        }
+                                        Text(item.name)
+                                            .font(.caption.weight(isSelected ? .semibold : .medium))
+                                            .lineLimit(1)
+                                        Spacer(minLength: 2)
+                                        if isSelected {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .font(.caption)
+                                                .foregroundStyle(Color.accentColor)
+                                        }
+                                    }
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 7)
+                                    .background(
+                                        isSelected ? Color.accentColor.opacity(0.12) : Color(nsColor: .windowBackgroundColor),
+                                        in: RoundedRectangle(cornerRadius: 8)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 8)
+                                            .strokeBorder(isSelected ? Color.accentColor : Color.secondary.opacity(0.16), lineWidth: isSelected ? 1.5 : 1)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                } else {
+                    Spacer()
+                }
+            }
+
         case .openURL:
-            HStack {
-                TextField(
-                    "",
-                    text: $model.urlText,
-                    prompt: Text(L10n.tr("editor.urlPlaceholder"))
-                )
-                .labelsHidden()
-                validationPill(Action.validatedURL(from: model.urlText) != nil)
-            }
+            inputDetailCard(
+                icon: "link",
+                title: L10n.tr("editor.cat.openURL"),
+                placeholder: L10n.tr("editor.urlPlaceholder"),
+                text: $model.urlText,
+                isValid: Action.validatedURL(from: model.urlText) != nil,
+                counter: nil
+            )
+
         case .runShortcut:
-            HStack {
-                TextField(
-                    "",
-                    text: $model.shortcutNameText,
-                    prompt: Text(L10n.tr("editor.shortcutNamePlaceholder"))
-                )
-                .labelsHidden()
-                validationPill(Action.validatedShortcutName(model.shortcutNameText) != nil)
-            }
+            inputDetailCard(
+                icon: "bolt.fill",
+                title: L10n.tr("editor.cat.runShortcut"),
+                placeholder: L10n.tr("editor.shortcutNamePlaceholder"),
+                text: $model.shortcutNameText,
+                isValid: Action.validatedShortcutName(model.shortcutNameText) != nil,
+                counter: nil
+            )
+
         case .typeText:
-            HStack {
-                TextField(
-                    "",
-                    text: $model.typeTextContent,
-                    prompt: Text(L10n.tr("editor.typeTextPlaceholder"))
-                )
-                .labelsHidden()
-                Text("\(model.typeTextContent.utf16.count)/256")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                validationPill(Action.validatedTypeText(model.typeTextContent) != nil)
-            }
+            inputDetailCard(
+                icon: "text.cursor",
+                title: L10n.tr("editor.cat.typeText"),
+                placeholder: L10n.tr("editor.typeTextPlaceholder"),
+                text: $model.typeTextContent,
+                isValid: Action.validatedTypeText(model.typeTextContent) != nil,
+                counter: "\(model.typeTextContent.utf16.count)/256"
+            )
         }
+    }
+
+    private func actionOptionTile(
+        title: String,
+        symbol: String,
+        isSelected: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: symbol)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                    .frame(width: 20)
+                Text(title)
+                    .font(.caption.weight(isSelected ? .semibold : .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 2)
+                if isSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                isSelected ? Color.accentColor.opacity(0.12) : Color(nsColor: .windowBackgroundColor),
+                in: RoundedRectangle(cornerRadius: 8)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(isSelected ? Color.accentColor : Color.secondary.opacity(0.16), lineWidth: isSelected ? 1.5 : 1)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func inputDetailCard(
+        icon: String,
+        title: String,
+        placeholder: String,
+        text: Binding<String>,
+        isValid: Bool,
+        counter: String?
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.title3)
+                    .foregroundStyle(Color.accentColor)
+                Text(title)
+                    .font(.headline)
+                Spacer()
+                if let counter {
+                    Text(counter)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                validationPill(isValid)
+            }
+
+            TextField(placeholder, text: text)
+                .textFieldStyle(.roundedBorder)
+
+            Spacer()
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func validationPill(_ valid: Bool) -> some View {
@@ -364,5 +902,46 @@ struct GestureEditorView: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .background((valid ? Color.green : Color.red).opacity(0.12), in: Capsule())
+    }
+
+    // MARK: - Footer Bar
+
+    private var footerBar: some View {
+        HStack(spacing: 12) {
+            if existingRule?.requiresManualConfirmation == true {
+                Label(L10n.tr("confirm.warningEditor"), systemImage: "exclamationmark.shield.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .lineLimit(2)
+            }
+            Spacer()
+            Button(L10n.tr("common.cancel")) { dismiss() }
+                .keyboardShortcut(.cancelAction)
+            Button(L10n.tr("common.save")) {
+                let trimmedScope = model.scopeBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                let autoName = String("\(L10n.label(for: model.trigger)) → \(L10n.label(for: model.builtAction))".prefix(120))
+                let finalName = GestureRule.validatedName(model.name) ?? autoName
+
+                // Preserve confirmation lock for imported external rules so editing/saving cannot bypass
+                // the explicit anti-spoofing confirmation prompt in GestureListView.
+                let preserveConfirmation = existingRule?.requiresManualConfirmation ?? false
+                let rule = GestureRule(
+                    id: existingRule?.id ?? UUID(),
+                    name: finalName,
+                    trigger: model.trigger,
+                    action: model.builtAction,
+                    appBundleID: trimmedScope.isEmpty ? nil : trimmedScope,
+                    isEnabled: !preserveConfirmation && conflictInfo.severity != .locked && (existingRule?.isEnabled ?? true),
+                    requiresManualConfirmation: preserveConfirmation
+                )
+                onSave(rule)
+                dismiss()
+            }
+            .buttonStyle(.borderedProminent)
+            .keyboardShortcut(.defaultAction)
+            .disabled(!canSave)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
     }
 }

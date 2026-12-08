@@ -20,7 +20,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         let hosting = NSHostingController(rootView: rootView)
 
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 920, height: 620),
+            contentRect: NSRect(x: 0, y: 0, width: 960, height: 650),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -32,7 +32,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         win.titlebarAppearsTransparent = true
         win.titleVisibility = .hidden
         win.toolbarStyle = .unified
-        win.minSize = NSSize(width: 780, height: 540)
+        win.minSize = NSSize(width: 860, height: 610)
         win.isReleasedWhenClosed = false
         win.contentViewController = hosting
         win.delegate = self

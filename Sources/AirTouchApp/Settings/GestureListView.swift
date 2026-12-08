@@ -92,7 +92,8 @@ struct GestureListView: View {
             GestureEditorView(
                 existingRule: nil,
                 initialDeviceKind: deviceKind,
-                systemPreferences: appState.systemPreferences
+                systemPreferences: appState.systemPreferences,
+                onOpenTrackpadSettings: { appState.openTrackpadSystemSettings() }
             ) { newRule in
                 var updated = appState.config
                 updated.rules.append(newRule)
@@ -103,7 +104,8 @@ struct GestureListView: View {
             GestureEditorView(
                 existingRule: rule,
                 initialDeviceKind: rule.trigger.deviceKind,
-                systemPreferences: appState.systemPreferences
+                systemPreferences: appState.systemPreferences,
+                onOpenTrackpadSettings: { appState.openTrackpadSystemSettings() }
             ) { saved in
                 var updated = appState.config
                 if let idx = updated.rules.firstIndex(where: { $0.id == saved.id }) {

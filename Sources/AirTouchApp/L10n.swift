@@ -88,8 +88,45 @@ enum L10n {
         }
     }
 
-    static func symbolName(for trigger: GestureTrigger) -> String {
-        switch trigger.category {
+    static func shortLabel(for trigger: GestureTrigger) -> String {
+        switch trigger {
+        case .trackpadTap(let f), .magicMouseTap(let f):
+            return format("editor.short.tap", f)
+        case .trackpadClick(let f), .magicMouseClick(let f):
+            return format("editor.short.click", f)
+        case .trackpadTipTap(let r, let side):
+            return format("editor.short.tipTap", r, label(for: side))
+        case .trackpadPinch(let f, let dir):
+            return format("editor.short.pinch", f, label(for: dir))
+        case .trackpadRotate(let f, let dir):
+            return format("editor.short.rotate", f, label(for: dir))
+        case .trackpadHold(let f):
+            return format("editor.short.hold", f)
+        case .trackpadSwipe(let f, let dir):
+            return format("editor.short.swipe", f, label(for: dir))
+        case .trackpadCornerTap(let corner, let f):
+            return format("editor.short.cornerTap", label(for: corner), f)
+        case .trackpadCornerClick(let corner):
+            return format("editor.short.cornerClick", label(for: corner))
+        case .magicMouseMiddleTap:
+            return tr("editor.short.mmMiddleTap")
+        case .magicMouseMiddleClick:
+            return tr("editor.short.mmMiddleClick")
+        case .magicMouseTipTap(let side):
+            return format("editor.short.mmTipTap", label(for: side))
+        case .magicMouseSwipe(let dir):
+            return format("editor.short.mmSwipe2", label(for: dir))
+        case .magicMouseThreeFingerSwipe(let dir):
+            return format("editor.short.mmSwipe3", label(for: dir))
+        case .mouseButton(let btn):
+            return format("editor.short.mouseBtn", btn)
+        case .modifierClick(let mod):
+            return format("editor.short.modClick", label(for: mod))
+        }
+    }
+
+    static func symbolName(for category: GestureCategory) -> String {
+        switch category {
         case .tap: return "hand.tap.fill"
         case .click: return "cursorarrow.click.2"
         case .tipTap: return "hand.point.up.braille.fill"
@@ -99,6 +136,26 @@ enum L10n {
         case .hold: return "hand.raised.fingers.spread.fill"
         case .corner: return "viewfinder"
         case .mouseButton: return "computermouse.fill"
+        }
+    }
+
+    static func symbolName(for trigger: GestureTrigger) -> String {
+        switch trigger {
+        case .trackpadSwipe(_, let d), .magicMouseSwipe(let d), .magicMouseThreeFingerSwipe(let d):
+            switch d {
+            case .left: return "arrow.left"
+            case .right: return "arrow.right"
+            case .up: return "arrow.up"
+            case .down: return "arrow.down"
+            }
+        case .trackpadPinch(_, let d):
+            return d == .in ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+        case .trackpadRotate(_, let d):
+            return d == .clockwise ? "arrow.clockwise" : "arrow.counterclockwise"
+        case .trackpadTipTap(_, let side), .magicMouseTipTap(let side):
+            return side == .left ? "hand.point.left.fill" : "hand.point.right.fill"
+        default:
+            return symbolName(for: trigger.category)
         }
     }
 
@@ -151,7 +208,16 @@ enum L10n {
 
     static func symbolName(for action: Action) -> String {
         switch action {
-        case .mouseClick: return "computermouse.fill"
+        case .mouseClick(let k):
+            switch k {
+            case .middle: return "computermouse.fill"
+            case .right: return "cursorarrow.click.badge.clock"
+            case .left: return "cursorarrow.click"
+            case .doubleLeft, .tripleLeft: return "cursorarrow.click.2"
+            case .commandLeft: return "command"
+            case .backButton: return "chevron.left.circle.fill"
+            case .forwardButton: return "chevron.right.circle.fill"
+            }
         case .keyboardShortcut: return "keyboard"
         case .media(let m):
             switch m {
@@ -183,7 +249,24 @@ enum L10n {
             case .hideFrontApp: return "eye.slash.fill"
             case .quitFrontApp: return "xmark.octagon.fill"
             }
-        case .browser: return "safari.fill"
+        case .browser(let b):
+            switch b {
+            case .newTab: return "plus.square.on.square"
+            case .closeTab: return "xmark.square"
+            case .reopenClosedTab: return "arrow.uturn.backward.square"
+            case .nextTab: return "arrow.right.to.line.compact"
+            case .previousTab: return "arrow.left.to.line.compact"
+            case .back: return "chevron.left"
+            case .forward: return "chevron.right"
+            case .reload: return "arrow.clockwise"
+            case .focusAddressBar: return "globe"
+            case .newWindow: return "macwindow.badge.plus"
+            case .newPrivateWindow: return "eye.slash"
+            case .zoomIn: return "plus.magnifyingglass"
+            case .zoomOut: return "minus.magnifyingglass"
+            case .zoomReset: return "1.magnifyingglass"
+            case .findInPage: return "doc.text.magnifyingglass"
+            }
         case .window: return "macwindow"
         case .launchApp: return "app.badge"
         case .openURL: return "link"
