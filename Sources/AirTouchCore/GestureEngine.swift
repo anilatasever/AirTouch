@@ -1,14 +1,33 @@
 import Foundation
 
+public struct TwoFingerRecognitionOptions: Sendable, Equatable {
+    public var allowTap: Bool
+    public var allowSwipe: Bool
+    public var allowHold: Bool
+
+    public static let allEnabled = TwoFingerRecognitionOptions(allowTap: true, allowSwipe: true, allowHold: true)
+
+    public init(allowTap: Bool = true, allowSwipe: Bool = true, allowHold: Bool = true) {
+        self.allowTap = allowTap
+        self.allowSwipe = allowSwipe
+        self.allowHold = allowHold
+    }
+}
+
 /// Zero-allocation deterministic state machine recognizing Trackpad & Magic Mouse gestures.
 /// Maintains isolated per-device trackers (up to 8 simultaneous physical devices keyed by `deviceID`)
 /// so multiple connected trackpads (e.g., built-in + Bluetooth Magic Trackpad) never collide.
 public struct GestureEngine: Sendable {
     public var sensitivity: SensitivitySettings
+    public var twoFingerOptions: TwoFingerRecognitionOptions
     private var devices = FixedDeviceTrackerTable()
 
-    public init(sensitivity: SensitivitySettings = .default) {
+    public init(
+        sensitivity: SensitivitySettings = .default,
+        twoFingerOptions: TwoFingerRecognitionOptions = .allEnabled
+    ) {
         self.sensitivity = sensitivity
+        self.twoFingerOptions = twoFingerOptions
     }
 
     /// True if any device tracker is currently tracking touches or cooling down.
@@ -26,7 +45,7 @@ public struct GestureEngine: Sendable {
     }
 
     public mutating func process(_ filtered: FilteredTouchFrame) -> RecognitionMatch? {
-        devices.process(filtered, settings: sensitivity)
+        devices.process(filtered, settings: sensitivity, twoFingerOptions: twoFingerOptions)
     }
 }
 
@@ -113,14 +132,18 @@ private struct FixedDeviceTrackerTable: Sendable {
         }
     }
 
-    mutating func process(_ filtered: FilteredTouchFrame, settings: SensitivitySettings) -> RecognitionMatch? {
+    mutating func process(
+        _ filtered: FilteredTouchFrame,
+        settings: SensitivitySettings,
+        twoFingerOptions: TwoFingerRecognitionOptions
+    ) -> RecognitionMatch? {
         let devID = filtered.frame.deviceID
         let kind = filtered.frame.deviceKind
 
         // 1. Existing tracker for this exact (deviceID, deviceKind)
         for i in 0..<Self.capacity where self[i].inUse && self[i].deviceID == devID && self[i].tracker.deviceKind == kind {
             var slot = self[i]
-            let match = slot.tracker.process(filtered, settings: settings)
+            let match = slot.tracker.process(filtered, settings: settings, twoFingerOptions: twoFingerOptions)
             self[i] = slot
             return match
         }
@@ -149,7 +172,7 @@ private struct FixedDeviceTrackerTable: Sendable {
             deviceID: devID,
             tracker: DeviceGestureTracker(deviceKind: kind)
         )
-        let match = slot.tracker.process(filtered, settings: settings)
+        let match = slot.tracker.process(filtered, settings: settings, twoFingerOptions: twoFingerOptions)
         self[targetIndex] = slot
         return match
     }
@@ -346,7 +369,11 @@ private struct DeviceGestureTracker: Sendable {
         tipTapRestingAvgX = 0
     }
 
-    mutating func process(_ filtered: FilteredTouchFrame, settings: SensitivitySettings) -> RecognitionMatch? {
+    mutating func process(
+        _ filtered: FilteredTouchFrame,
+        settings: SensitivitySettings,
+        twoFingerOptions: TwoFingerRecognitionOptions
+    ) -> RecognitionMatch? {
         let frame = filtered.frame
         let ts = frame.timestamp
         guard ts.isFinite else {
@@ -548,7 +575,8 @@ private struct DeviceGestureTracker: Sendable {
             let result = evaluateTapOnLift(
                 duration: duration,
                 timestamp: ts,
-                settings: settings
+                settings: settings,
+                allowTwoFingerTap: twoFingerOptions.allowTap
             )
             if result != nil {
                 enterCooldown(now: ts, duration: settings.cooldownDuration * 0.65, waitingForLift: false)
@@ -644,9 +672,11 @@ private struct DeviceGestureTracker: Sendable {
             }
         }
 
-        // 5. Evaluate Swipe (Trackpad 3..5 fingers; Magic Mouse 2 or 3 fingers)
-        let swipeEligible: Bool = (deviceKind == .trackpad && activeCount >= 3 && activeCount <= 5) ||
-                                  (deviceKind == .magicMouse && (activeCount == 2 || activeCount == 3))
+        // 5. Evaluate Swipe (Trackpad 2..5 fingers; Magic Mouse 2 or 3 fingers)
+        // Note: Trackpad 2-finger swipe only activates when enabled so normal 2-finger scrolling never triggers cooldown.
+        let swipeEligible: Bool =
+            (deviceKind == .trackpad && ((activeCount >= 3 && activeCount <= 5) || (activeCount == 2 && twoFingerOptions.allowSwipe))) ||
+            (deviceKind == .magicMouse && (activeCount == 2 || activeCount == 3))
         if swipeEligible {
             let dx = centroidX - baselineCentroidX
             let dy = centroidY - baselineCentroidY
@@ -674,9 +704,10 @@ private struct DeviceGestureTracker: Sendable {
             }
         }
 
-        // 6. Evaluate Touch & Hold (Trackpad 3, 4, or 5 fingers — 2 fingers reserved for scroll)
-        if deviceKind == .trackpad &&
-            (activeCount >= 3 && activeCount <= 5) &&
+        // 6. Evaluate Touch & Hold (Trackpad 2..5 fingers; 2F Hold only activates when enabled so TipTap/scroll never hits cooldown)
+        let holdEligible = deviceKind == .trackpad &&
+            ((activeCount >= 3 && activeCount <= 5) || (activeCount == 2 && twoFingerOptions.allowHold))
+        if holdEligible &&
             !didPhysicalClick &&
             !typingSuppressedSession &&
             !palmDroppedDuringSession {
@@ -699,7 +730,8 @@ private struct DeviceGestureTracker: Sendable {
     private func evaluateTapOnLift(
         duration: Double,
         timestamp: Double,
-        settings: SensitivitySettings
+        settings: SensitivitySettings,
+        allowTwoFingerTap: Bool
     ) -> RecognitionMatch? {
         guard !didPhysicalClick,
               !typingSuppressedSession,
@@ -724,6 +756,13 @@ private struct DeviceGestureTracker: Sendable {
                     )
                 }
                 return nil
+            }
+            if peakFingers == 2 {
+                guard allowTwoFingerTap else { return nil }
+                return RecognitionMatch(
+                    primary: .trackpadTap(fingers: 2),
+                    recognitionTimestamp: timestamp
+                )
             }
             if peakFingers == 3 {
                 if let corner = CornerRegion.detect(

@@ -124,6 +124,19 @@ public struct ConflictInfo: Sendable, Equatable {
 }
 
 public enum ConflictDetector {
+    /// Evaluates conflict taking optional rule modifiers into account:
+    /// Holding a modifier key (⌃ / ⌥ / ⇧ / ⌘) isolates the gesture from native macOS gestures.
+    public static func evaluate(
+        trigger: GestureTrigger,
+        requiredModifiers: KeyModifiers,
+        preferences: SystemTrackpadPreferences
+    ) -> ConflictInfo {
+        if !requiredModifiers.isEmpty {
+            return .none
+        }
+        return evaluate(trigger: trigger, preferences: preferences)
+    }
+
     /// Evaluates whether a gesture conflicts with active macOS Trackpad/Magic Mouse settings.
     /// Locked gestures automatically unlock when the user turns off the conflicting macOS setting.
     public static func evaluate(
@@ -132,12 +145,24 @@ public enum ConflictDetector {
     ) -> ConflictInfo {
         switch trigger {
         case .trackpadTap(let fingers):
+            if fingers == 2 && preferences.twoFingerRightClick && preferences.tapToClick {
+                return ConflictInfo(severity: .warning, reasonKey: "conflict.twoFingerTap")
+            }
             if fingers == 3 && preferences.threeFingerTap {
                 return ConflictInfo(severity: .warning, reasonKey: "conflict.threeFingerTap")
             }
             return .none
 
+        case .trackpadClick(let fingers):
+            if fingers == 2 && preferences.twoFingerRightClick {
+                return ConflictInfo(severity: .warning, reasonKey: "conflict.twoFingerClick")
+            }
+            return .none
+
         case .trackpadSwipe(let fingers, let direction):
+            if fingers == 2 {
+                return ConflictInfo(severity: .warning, reasonKey: "conflict.twoFingerSwipe")
+            }
             if fingers == 3 {
                 if preferences.threeFingerDrag {
                     return ConflictInfo(severity: .locked, reasonKey: "conflict.threeFingerDrag")
@@ -189,7 +214,7 @@ public enum ConflictDetector {
             }
             return .none
 
-        case .trackpadClick, .trackpadTipTap, .trackpadHold, .trackpadCornerClick,
+        case .trackpadTipTap, .trackpadHold, .trackpadCornerClick,
              .magicMouseTap, .magicMouseMiddleTap, .magicMouseClick, .magicMouseMiddleClick,
              .magicMouseTipTap, .magicMouseThreeFingerSwipe,
              .mouseButton, .modifierClick:

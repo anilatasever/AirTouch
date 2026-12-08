@@ -57,6 +57,8 @@
 "common.duplicateWarning" = "Aynı tetikleyici ve kapsamda başka bir etkin kural var.";
 "common.chooseApp" = "Uygulama Seç…";
 "common.openTrackpadSettings" = "Trackpad Ayarlarını Aç";
+"common.overrideAndEnable" = "Yine de Etkinleştir";
+"common.overriddenBadge" = "Sistem Geçersiz Kılındı";
 "common.enabledCount" = "%d/%d etkin";
 "common.emptyRulesTitle" = "Henüz kural yok";
 "common.emptyRulesBody" = "Bu cihaz için ilk hareket kuralınızı eklemek üzere 'Yeni Kural' düğmesine tıklayın.";
@@ -65,6 +67,9 @@
 "mouse.fnMiddleSubtitle" = "fn tuşuna basılı tutup tıkladığınızda veya sürüklediğinizde gerçek orta tık / 3B kaydırma (pan) üretir. Klavye dinlemesi gerektirmez.";
 "mouse.extraButtonsInfo" = "Harici farelerdeki Orta (Tuş 3), Yan Geri (Tuş 4) ve Yan İleri (Tuş 5) tuşlarına veya Değiştirici + Tık kombinasyonlarına aşağıdan kural atayabilirsiniz.";
 
+"conflict.twoFingerTap" = "macOS 2 parmak dokunma (Sağ Tık) bastırılacak. Normal sağ tıkı korumak için ⌥ gibi bir değiştirici tuş ekleyebilirsiniz.";
+"conflict.twoFingerClick" = "macOS 2 parmak fiziksel tık (Sağ Tık) bastırılacak. Normal sağ tıkı korumak için ⌥ gibi bir değiştirici tuş ekleyebilirsiniz.";
+"conflict.twoFingerSwipe" = "2 parmak kaydırma bu eksende normal scroll'u bastırır. Normal kaydırmayı hiç etkilememek için ⌥ veya ⌘ değiştirici tuşu ekleyin.";
 "conflict.threeFingerDrag" = "macOS '3 Parmakla Sürükleme' açık. Açmak için Sistem Ayarları → Erişilebilirlik → İşaretçi Denetimi'nden kapatın.";
 "conflict.threeFingerHorizSwipe" = "macOS 3 parmak yatay kaydırma açık.";
 "conflict.threeFingerVertSwipe" = "macOS 3 parmak dikey kaydırma açık.";
@@ -111,6 +116,10 @@
 "editor.stepTrigger" = "1. Hareket Seçin";
 "editor.stepAction" = "2. Aksiyon Seçin";
 "editor.previewTitle" = "Canlı Eşleşme Önizlemesi";
+"editor.modifiersLabel" = "İsteğe Bağlı Değiştirici Tuşlar";
+"editor.modifiersHint" = "2 parmak veya sistem hareketlerini normal kaydırmadan ayırmak için ⌃ ⌥ ⇧ ⌘ seçin";
+"editor.overrideConflict" = "macOS sistem kilidini geçersiz kıl (yine de çalıştır)";
+"editor.quickAddOption" = "+ ⌥ Ekle";
 "editor.runningApps" = "Çalışan Uygulamalar";
 "editor.manualBundleID" = "veya Bundle ID yazın";
 "editor.gcat.tap" = "Tap";

@@ -57,6 +57,8 @@
 "common.duplicateWarning" = "Another enabled rule uses the exact same trigger and app scope.";
 "common.chooseApp" = "Choose App…";
 "common.openTrackpadSettings" = "Open Trackpad Settings";
+"common.overrideAndEnable" = "Enable Anyway";
+"common.overriddenBadge" = "System Override";
 "common.enabledCount" = "%d/%d active";
 "common.emptyRulesTitle" = "No Rules Yet";
 "common.emptyRulesBody" = "Click 'New Rule' to map a gesture or button for this device.";
@@ -65,6 +67,9 @@
 "mouse.fnMiddleSubtitle" = "Hold fn while clicking or dragging to emit a true middle-click / 3D pan drag. Requires zero keyboard event tapping.";
 "mouse.extraButtonsInfo" = "Map extra mouse buttons (Middle Button 3, Side Back 4, Side Forward 5) or Modifier + Click combos below.";
 
+"conflict.twoFingerTap" = "macOS 2-finger tap (Right Click) will be suppressed for this rule. Add a modifier key (like ⌥) to keep normal right-click intact.";
+"conflict.twoFingerClick" = "macOS 2-finger physical click (Right Click) will be suppressed for this rule. Add a modifier key (like ⌥) to keep normal right-click intact.";
+"conflict.twoFingerSwipe" = "2-finger swipe suppresses scrolling along this axis. Add a modifier key (like ⌥ or ⌘) to keep normal scrolling completely untouched.";
 "conflict.threeFingerDrag" = "macOS 'Three Finger Drag' is enabled. Disable it in System Settings → Accessibility → Pointer Control to unlock.";
 "conflict.threeFingerHorizSwipe" = "macOS 3-finger horizontal swipe is enabled.";
 "conflict.threeFingerVertSwipe" = "macOS 3-finger vertical swipe is enabled.";
@@ -111,6 +116,10 @@
 "editor.stepTrigger" = "1. Choose Gesture";
 "editor.stepAction" = "2. Choose Action";
 "editor.previewTitle" = "Live Mapping Preview";
+"editor.modifiersLabel" = "Optional Modifier Keys";
+"editor.modifiersHint" = "Hold ⌃ ⌥ ⇧ ⌘ with the gesture to isolate it from native macOS scrolling & gestures";
+"editor.overrideConflict" = "Override macOS system lock (run anyway)";
+"editor.quickAddOption" = "Add + ⌥";
 "editor.runningApps" = "Running Applications";
 "editor.manualBundleID" = "or enter Bundle ID";
 "editor.gcat.tap" = "Tap";

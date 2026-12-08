@@ -343,14 +343,17 @@ enum AppLookup {
 }
 
 enum ShortcutFormatter {
-    static func format(keyCode: UInt16, modifiers: KeyModifiers) -> String {
+    static func formatModifiers(_ modifiers: KeyModifiers) -> String {
         var out = ""
         if modifiers.contains(.control) { out += "⌃" }
         if modifiers.contains(.option)  { out += "⌥" }
         if modifiers.contains(.shift)   { out += "⇧" }
         if modifiers.contains(.command) { out += "⌘" }
-        out += keyName(for: keyCode)
         return out
+    }
+
+    static func format(keyCode: UInt16, modifiers: KeyModifiers) -> String {
+        formatModifiers(modifiers) + keyName(for: keyCode)
     }
 
     static func keyName(for keyCode: UInt16) -> String {

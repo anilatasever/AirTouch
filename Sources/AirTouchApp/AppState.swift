@@ -230,7 +230,12 @@ final class AppState {
             $0.trigger.deviceKind == deviceKind &&
             $0.isEnabled &&
             !$0.requiresManualConfirmation &&
-            ConflictDetector.evaluate(trigger: $0.trigger, preferences: systemPreferences).severity != .locked
+            ($0.overrideSystemConflict ||
+             ConflictDetector.evaluate(
+                 trigger: $0.trigger,
+                 requiredModifiers: $0.requiredModifiers,
+                 preferences: systemPreferences
+             ).severity != .locked)
         }.count
     }
 

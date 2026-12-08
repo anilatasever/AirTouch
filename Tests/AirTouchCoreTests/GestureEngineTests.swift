@@ -32,15 +32,21 @@ struct GestureEngineTests {
         }
     }
 
-    @Test("Trackpad 2-finger tap is never emitted (conflicts with macOS right-click)")
-    func twoFingerTapNotEmitted() {
+    @Test("Trackpad 2-finger tap recognizes when enabled and stays silent when disabled")
+    func twoFingerTapEnabledAndDisabled() {
         var engine = GestureEngine()
         let down: [(Int32, Float, Float, TouchPhase)] = [
             (1, 0.45, 0.50, .makeTouch),
             (2, 0.55, 0.50, .makeTouch)
         ]
         #expect(engine.process(makeFrame(t: 1.00, fingers: down)) == nil)
-        #expect(engine.process(makeFrame(t: 1.10, fingers: [])) == nil)
+        #expect(engine.process(makeFrame(t: 1.10, fingers: []))?.primary == .trackpadTap(fingers: 2))
+
+        var disabledEngine = GestureEngine(
+            twoFingerOptions: TwoFingerRecognitionOptions(allowTap: false, allowSwipe: false, allowHold: false)
+        )
+        #expect(disabledEngine.process(makeFrame(t: 2.00, fingers: down)) == nil)
+        #expect(disabledEngine.process(makeFrame(t: 2.10, fingers: [])) == nil)
     }
 
     @Test("Trackpad 1-finger and 3-finger corner taps with fallback")
@@ -126,7 +132,7 @@ struct GestureEngineTests {
         #expect(spreadOut?.primary == .trackpadPinch(fingers: 3, direction: .out))
     }
 
-    @Test("Trackpad 3 and 4 finger hold works; 2-finger hold never triggers")
+    @Test("Trackpad 2, 3, and 4 finger hold works when enabled; 2-finger hold skips when disabled")
     func touchAndHold() {
         var engine = GestureEngine()
         let three: [(Int32, Float, Float, TouchPhase)] = [
@@ -139,14 +145,22 @@ struct GestureEngineTests {
         let holdMatch = engine.process(makeFrame(t: 1.50, fingers: three.map { ($0.0, $0.1, $0.2, .touching) }))
         #expect(holdMatch?.primary == .trackpadHold(fingers: 3))
 
-        // 2-finger hold must never fire
+        // 2-finger hold fires when enabled
         var engine2 = GestureEngine()
         let two: [(Int32, Float, Float, TouchPhase)] = [
             (1, 0.40, 0.50, .makeTouch),
             (2, 0.60, 0.50, .makeTouch)
         ]
         #expect(engine2.process(makeFrame(t: 1.00, fingers: two)) == nil)
-        #expect(engine2.process(makeFrame(t: 2.00, fingers: two.map { ($0.0, $0.1, $0.2, .touching) })) == nil)
+        let hold2 = engine2.process(makeFrame(t: 1.55, fingers: two.map { ($0.0, $0.1, $0.2, .touching) }))
+        #expect(hold2?.primary == .trackpadHold(fingers: 2))
+
+        // 2-finger hold stays silent when allowHold is false (preserves 2-resting TipTap & scrolling)
+        var engine2Off = GestureEngine(
+            twoFingerOptions: TwoFingerRecognitionOptions(allowTap: false, allowSwipe: false, allowHold: false)
+        )
+        #expect(engine2Off.process(makeFrame(t: 1.00, fingers: two)) == nil)
+        #expect(engine2Off.process(makeFrame(t: 2.00, fingers: two.map { ($0.0, $0.1, $0.2, .touching) })) == nil)
     }
 
     @Test("Trackpad 5-finger swipe recognizes all 4 directions and rejects diagonal noise")
@@ -337,5 +351,153 @@ struct GestureEngineTests {
 
         // Lifting built-in trackpad finger afterward must NOT fire anything (its own physical click suppressed it)
         #expect(engine.process(frameForDevice(10, t: 1.12, fingers: [])) == nil)
+    }
+
+    @Test("Trackpad 2-finger swipe, modifier isolation, conflict override, and axis-aware scroll suppression")
+    func twoFingerSwipeModifiersAndScrollSuppression() {
+        // 1. GestureEngine recognizes all 4 directions for 2-finger Trackpad Swipe when enabled, skips when disabled
+        let dirs: [(SwipeDirection, Float, Float)] = [
+            (.left, -0.18, 0.0), (.right, 0.18, 0.0), (.up, 0.0, 0.18), (.down, 0.0, -0.18)
+        ]
+        let base2: [(Int32, Float, Float, TouchPhase)] = [
+            (1, 0.42, 0.50, .makeTouch),
+            (2, 0.58, 0.50, .makeTouch)
+        ]
+        for (dir, dx, dy) in dirs {
+            var eng = GestureEngine()
+            #expect(eng.process(makeFrame(t: 1.00, fingers: base2)) == nil)
+            let moved = base2.map { ($0.0, $0.1 + dx, $0.2 + dy, TouchPhase.touching) }
+            #expect(eng.process(makeFrame(t: 1.08, fingers: moved))?.primary == .trackpadSwipe(fingers: 2, direction: dir))
+
+            var engOff = GestureEngine(
+                twoFingerOptions: TwoFingerRecognitionOptions(allowTap: false, allowSwipe: false, allowHold: false)
+            )
+            #expect(engOff.process(makeFrame(t: 1.00, fingers: base2)) == nil)
+            #expect(engOff.process(makeFrame(t: 1.08, fingers: moved)) == nil)
+        }
+
+        // 2. Modifier isolation clears macOS conflicts & prevents unmodified 2F rules from firing while holding modifiers
+        var macPrefs = SystemTrackpadPreferences.allFree
+        macPrefs.twoFingerRightClick = true
+        macPrefs.tapToClick = true
+        macPrefs.twoFingerPinch = true
+        macPrefs.threeFingerDrag = true
+
+        #expect(ConflictDetector.evaluate(trigger: .trackpadTap(fingers: 2), requiredModifiers: [], preferences: macPrefs).severity == .warning)
+        #expect(ConflictDetector.evaluate(trigger: .trackpadClick(fingers: 2), requiredModifiers: [], preferences: macPrefs).severity == .warning)
+        #expect(ConflictDetector.evaluate(trigger: .trackpadSwipe(fingers: 2, direction: .left), requiredModifiers: [], preferences: macPrefs).severity == .warning)
+        #expect(ConflictDetector.evaluate(trigger: .trackpadPinch(fingers: 2, direction: .in), requiredModifiers: [], preferences: macPrefs).severity == .locked)
+        #expect(ConflictDetector.evaluate(trigger: .trackpadPinch(fingers: 2, direction: .in), requiredModifiers: [.option], preferences: macPrefs).severity == .none)
+        #expect(ConflictDetector.evaluate(trigger: .trackpadSwipe(fingers: 2, direction: .left), requiredModifiers: [.option], preferences: macPrefs).severity == .none)
+
+        let plain2FLeft = GestureRule(
+            name: "Plain 2F Left",
+            trigger: .trackpadSwipe(fingers: 2, direction: .left),
+            action: .browser(.previousTab)
+        )
+        let opt2FLeft = GestureRule(
+            name: "Opt 2F Left",
+            trigger: .trackpadSwipe(fingers: 2, direction: .left),
+            action: .window(.leftHalf),
+            requiredModifiers: [.option]
+        )
+        let overridden2FPinch = GestureRule(
+            name: "Override 2F Pinch",
+            trigger: .trackpadPinch(fingers: 2, direction: .in),
+            action: .browser(.closeTab),
+            overrideSystemConflict: true
+        )
+
+        // Different requiredModifiers are NOT duplicates
+        #expect(RuleMatcher.duplicateRuleIDs(in: [plain2FLeft, opt2FLeft]).isEmpty)
+        let dupOpt = GestureRule(
+            name: "Dup Opt 2F Left",
+            trigger: .trackpadSwipe(fingers: 2, direction: .left),
+            action: .window(.rightHalf),
+            requiredModifiers: [.option]
+        )
+        #expect(RuleMatcher.duplicateRuleIDs(in: [opt2FLeft, dupOpt]) == Set([opt2FLeft.id, dupOpt.id]))
+
+        let matcher = RuleMatcher(
+            rules: [plain2FLeft, opt2FLeft, overridden2FPinch],
+            excludedAppBundleIDs: ["com.example.Excluded"],
+            pauseInFullScreen: true
+        )
+        #expect(matcher.hasEnabledTwoFingerScrollRules)
+        #expect(matcher.hasTwoFingerSwipeRule(forModifiers: []))
+        #expect(matcher.hasTwoFingerSwipeRule(forModifiers: [.option]))
+        #expect(!matcher.hasTwoFingerSwipeRule(forModifiers: [.command]))
+
+        // Exact modifier matching for 2F triggers
+        #expect(matcher.match(
+            trigger: .trackpadSwipe(fingers: 2, direction: .left),
+            frontmostBundleID: "com.apple.Safari",
+            isFullScreen: false,
+            isPaused: false,
+            systemPreferences: macPrefs,
+            activeModifiers: []
+        )?.id == plain2FLeft.id)
+
+        #expect(matcher.match(
+            trigger: .trackpadSwipe(fingers: 2, direction: .left),
+            frontmostBundleID: "com.apple.Safari",
+            isFullScreen: false,
+            isPaused: false,
+            systemPreferences: macPrefs,
+            activeModifiers: [.option]
+        )?.id == opt2FLeft.id)
+
+        // Holding Cmd must NOT fall back to plain 2F swipe rule
+        #expect(matcher.match(
+            trigger: .trackpadSwipe(fingers: 2, direction: .left),
+            frontmostBundleID: "com.apple.Safari",
+            isFullScreen: false,
+            isPaused: false,
+            systemPreferences: macPrefs,
+            activeModifiers: [.command]
+        ) == nil)
+
+        // overrideSystemConflict unlocks locked 2F Pinch even when macOS twoFingerPinch is ON
+        #expect(matcher.match(
+            trigger: .trackpadPinch(fingers: 2, direction: .in),
+            frontmostBundleID: "com.apple.Safari",
+            isFullScreen: false,
+            isPaused: false,
+            systemPreferences: macPrefs,
+            activeModifiers: []
+        )?.id == overridden2FPinch.id)
+
+        // 3. Axis-aware scroll suppression: horizontal suppressed, vertical preserved!
+        #expect(matcher.shouldSuppressTwoFingerScroll(
+            deltaX: -14, deltaY: 2, activeModifiers: [],
+            frontmostBundleID: "com.apple.Safari", isFullScreen: false, isPaused: false, systemPreferences: macPrefs
+        ))
+        #expect(!matcher.shouldSuppressTwoFingerScroll(
+            deltaX: 1, deltaY: -18, activeModifiers: [],
+            frontmostBundleID: "com.apple.Safari", isFullScreen: false, isPaused: false, systemPreferences: macPrefs
+        ))
+        // Unmodified Began (0, 0) stays un-suppressed when only horizontal is mapped so vertical scroll remains native
+        #expect(!matcher.shouldSuppressTwoFingerScroll(
+            deltaX: 0, deltaY: 0, activeModifiers: [],
+            frontmostBundleID: "com.apple.Safari", isFullScreen: false, isPaused: false, systemPreferences: macPrefs
+        ))
+        // Modifier-held Began (0, 0) IS suppressed when Option+2F swipe is mapped
+        #expect(matcher.shouldSuppressTwoFingerScroll(
+            deltaX: 0, deltaY: 0, activeModifiers: [.option],
+            frontmostBundleID: "com.apple.Safari", isFullScreen: false, isPaused: false, systemPreferences: macPrefs
+        ))
+        // Excluded app, paused, and fullscreen never suppress scroll
+        #expect(!matcher.shouldSuppressTwoFingerScroll(
+            deltaX: -14, deltaY: 0, activeModifiers: [.option],
+            frontmostBundleID: "com.example.Excluded", isFullScreen: false, isPaused: false, systemPreferences: macPrefs
+        ))
+        #expect(!matcher.shouldSuppressTwoFingerScroll(
+            deltaX: -14, deltaY: 0, activeModifiers: [.option],
+            frontmostBundleID: "com.apple.Safari", isFullScreen: true, isPaused: false, systemPreferences: macPrefs
+        ))
+        #expect(!matcher.shouldSuppressTwoFingerScroll(
+            deltaX: -14, deltaY: 0, activeModifiers: [.option],
+            frontmostBundleID: "com.apple.Safari", isFullScreen: false, isPaused: true, systemPreferences: macPrefs
+        ))
     }
 }

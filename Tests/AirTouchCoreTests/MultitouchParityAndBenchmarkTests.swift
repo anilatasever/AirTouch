@@ -264,12 +264,25 @@ struct MultitouchParityAndBenchmarkTests {
         let badTriggers: [GestureTrigger] = [
             .trackpadRotate(fingers: 5, direction: .clockwise),
             .trackpadTipTap(restingFingers: 4, side: .left),
-            .trackpadHold(fingers: 2),
+            .trackpadHold(fingers: 1),
+            .trackpadSwipe(fingers: 1, direction: .left),
             .magicMouseClick(fingers: 5),
             .mouseButton(button: 1)
         ]
         for t in badTriggers {
             #expect(!t.isValid)
+        }
+
+        let validTwoFingerTriggers: [GestureTrigger] = [
+            .trackpadTap(fingers: 2),
+            .trackpadClick(fingers: 2),
+            .trackpadHold(fingers: 2),
+            .trackpadSwipe(fingers: 2, direction: .left),
+            .trackpadPinch(fingers: 2, direction: .in),
+            .trackpadRotate(fingers: 2, direction: .clockwise)
+        ]
+        for t in validTwoFingerTriggers {
+            #expect(t.isValid)
         }
     }
 

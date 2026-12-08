@@ -15,24 +15,32 @@ public struct ClickTapOptions: Sendable, Equatable {
     public var cornerSize: Float
     public var dragToSnapEnabled: Bool
     public var fnMiddleDragEnabled: Bool
+    public var twoFingerScrollSuppressionEnabled: Bool
 
     public init(
         cornerSize: Float = SensitivitySettings.default.cornerSize,
         dragToSnapEnabled: Bool = false,
-        fnMiddleDragEnabled: Bool = false
+        fnMiddleDragEnabled: Bool = false,
+        twoFingerScrollSuppressionEnabled: Bool = false
     ) {
         self.cornerSize = cornerSize
         self.dragToSnapEnabled = dragToSnapEnabled
         self.fnMiddleDragEnabled = fnMiddleDragEnabled
+        self.twoFingerScrollSuppressionEnabled = twoFingerScrollSuppressionEnabled
     }
 
     public var needsDragMask: Bool {
         dragToSnapEnabled || fnMiddleDragEnabled
     }
+
+    public var needsScrollMask: Bool {
+        twoFingerScrollSuppressionEnabled
+    }
 }
 
-/// Mouse-only CGEventTap (ZERO keyboard events) supporting:
-/// - Trackpad 3/4/5-finger physical clicks & 4-corner physical clicks
+/// Mouse & scroll-only CGEventTap (ZERO keyboard events) supporting:
+/// - Trackpad 2/3/4/5-finger physical clicks & 4-corner physical clicks
+/// - Trackpad 2-finger tap right-click suppression & axis-aware 2-finger scroll suppression
 /// - Magic Mouse 2/3-finger clicks & middle-strip physical click
 /// - Extra Mouse Buttons 3/4/5 remapping
 /// - Modifier + Left Click (including `fn` + Left Click / Middle-Click Drag)
@@ -41,7 +49,9 @@ public struct ClickTapOptions: Sendable, Equatable {
 /// Automatically re-enables ONLY on `.tapDisabledByTimeout` (never overrides `.tapDisabledByUserInput`).
 public final class ClickTapManager: @unchecked Sendable {
     public typealias PhysicalClickNotifier = @Sendable (DeviceKind, UInt64) -> Void
-    public typealias ClickRuleHandler = @Sendable (GestureTrigger) -> Bool
+    public typealias ClickRuleHandler = @Sendable (GestureTrigger, KeyModifiers) -> Bool
+    public typealias ScrollSuppressHandler = @Sendable (Double, Double, KeyModifiers, Int, Bool) -> Bool
+    public typealias TapClickSuppressHandler = @Sendable (KeyModifiers) -> Bool
     public typealias StatusObserver = @Sendable (ClickTapStatus) -> Void
     public typealias DragEventHandler = @Sendable (CGPoint) -> Void
 
@@ -81,6 +91,8 @@ public final class ClickTapManager: @unchecked Sendable {
     private var state = RuntimeState()
     private let onPhysicalClick: PhysicalClickNotifier
     private let onTriggerClick: ClickRuleHandler
+    private let onSuppressTwoFingerScroll: ScrollSuppressHandler
+    private let onSuppressTwoFingerTapClick: TapClickSuppressHandler
     private let onStatusChange: StatusObserver
     private let onDragStart: DragEventHandler
     private let onDragMove: DragEventHandler
@@ -90,6 +102,7 @@ public final class ClickTapManager: @unchecked Sendable {
     private var suppressedLeftDown = false
     private var suppressedRightDown = false
     private var suppressedOtherButtonsMask: UInt32 = 0
+    private var suppressedCurrentScrollStream = false
     private var activeFnMiddleDrag = false
     private var activeDragTracking = false
     private var activeMachPortOnThread: CFMachPort?
@@ -98,6 +111,8 @@ public final class ClickTapManager: @unchecked Sendable {
         options: ClickTapOptions = ClickTapOptions(),
         onPhysicalClick: @escaping PhysicalClickNotifier,
         onTriggerClick: @escaping ClickRuleHandler,
+        onSuppressTwoFingerScroll: @escaping ScrollSuppressHandler = { _, _, _, _, _ in false },
+        onSuppressTwoFingerTapClick: @escaping TapClickSuppressHandler = { _ in false },
         onStatusChange: @escaping StatusObserver,
         onDragStart: @escaping DragEventHandler = { _ in },
         onDragMove: @escaping DragEventHandler = { _ in },
@@ -106,6 +121,8 @@ public final class ClickTapManager: @unchecked Sendable {
         self.state.options = options
         self.onPhysicalClick = onPhysicalClick
         self.onTriggerClick = onTriggerClick
+        self.onSuppressTwoFingerScroll = onSuppressTwoFingerScroll
+        self.onSuppressTwoFingerTapClick = onSuppressTwoFingerTapClick
         self.onStatusChange = onStatusChange
         self.onDragStart = onDragStart
         self.onDragMove = onDragMove
@@ -121,12 +138,13 @@ public final class ClickTapManager: @unchecked Sendable {
     public func updateOptions(_ newOptions: ClickTapOptions) {
         lock.lock()
         let oldNeedsDrag = state.options.needsDragMask
+        let oldNeedsScroll = state.options.needsScrollMask
         let wasRunning = state.status == .running
         state.options = newOptions
         lock.unlock()
 
-        // Restart tap ONLY if drag event mask membership actually changed
-        if wasRunning && oldNeedsDrag != newOptions.needsDragMask {
+        // Restart tap ONLY if event mask membership actually changed
+        if wasRunning && (oldNeedsDrag != newOptions.needsDragMask || oldNeedsScroll != newOptions.needsScrollMask) {
             start()
         }
     }
@@ -223,6 +241,9 @@ public final class ClickTapManager: @unchecked Sendable {
         if opts.needsDragMask {
             mask |= (1 << CGEventType.leftMouseDragged.rawValue)
         }
+        if opts.needsScrollMask {
+            mask |= (1 << CGEventType.scrollWheel.rawValue)
+        }
 
         let refcon = Unmanaged.passUnretained(callbackBox).toOpaque()
         let callback: CGEventTapCallBack = { _, type, event, userInfo in
@@ -256,6 +277,7 @@ public final class ClickTapManager: @unchecked Sendable {
         suppressedLeftDown = false
         suppressedRightDown = false
         suppressedOtherButtonsMask = 0
+        suppressedCurrentScrollStream = false
         activeFnMiddleDrag = false
         activeDragTracking = false
 
@@ -288,6 +310,7 @@ public final class ClickTapManager: @unchecked Sendable {
         suppressedLeftDown = false
         suppressedRightDown = false
         suppressedOtherButtonsMask = 0
+        suppressedCurrentScrollStream = false
         activeFnMiddleDrag = false
         activeDragTracking = false
         withExtendedLifetime(callbackBox) {}
@@ -319,9 +342,13 @@ public final class ClickTapManager: @unchecked Sendable {
             let snap = at_bridge_get_atomic_snapshot()
             let deviceKind: DeviceKind = snap.lastIsMagicMouse ? .magicMouse : .trackpad
             onPhysicalClick(deviceKind, snap.lastDeviceID)
+            let mods = Self.extractModifiers(from: event.flags)
+            let tpFingers = Int(snap.trackpadActiveFingers)
+            let mmFingers = Int(snap.magicMouseActiveFingers)
 
             // 1. fn + Left Click/Drag -> True Middle-Click Drag (if enabled and not in Secure Input)
             if opts.fnMiddleDragEnabled &&
+                tpFingers <= 1 &&
                 event.flags.contains(.maskSecondaryFn) &&
                 !SecurityContextGuard.isSecureInputActive() {
                 if EventPoster.postMiddleMousePhase(.otherMouseDown, at: event.location) {
@@ -331,48 +358,46 @@ public final class ClickTapManager: @unchecked Sendable {
                 }
             }
 
-            // 2. Modifier + Left Click custom rules (fn / ctrl / opt / cmd)
-            if let modTrigger = matchingModifierTrigger(from: event.flags),
-               onTriggerClick(modTrigger) {
-                suppressedLeftDown = true
-                return nil
-            }
-
-            // 3. Trackpad 3, 4, or 5 palm-filtered finger physical click
-            let tpFingers = Int(snap.trackpadActiveFingers)
-            if tpFingers >= 3 && tpFingers <= 5 {
-                if onTriggerClick(.trackpadClick(fingers: tpFingers)) {
+            // 2. Trackpad 2, 3, 4, or 5 palm-filtered finger physical click (checked before generic Modifier+Click so e.g. Opt+2F Click wins)
+            if tpFingers >= 2 && tpFingers <= 5 {
+                if onTriggerClick(.trackpadClick(fingers: tpFingers), mods) {
                     suppressedLeftDown = true
                     return nil
                 }
             }
 
-            // 4. Trackpad 1-finger corner physical click (cleanly suppresses normal click!)
+            // 3. Trackpad 1-finger corner physical click (cleanly suppresses normal click!)
             if tpFingers == 1 {
                 if let corner = CornerRegion.detect(
                     x: snap.trackpadCentroidX,
                     y: snap.trackpadCentroidY,
                     cornerSize: opts.cornerSize
-                ), onTriggerClick(.trackpadCornerClick(corner: corner)) {
+                ), onTriggerClick(.trackpadCornerClick(corner: corner), mods) {
                     suppressedLeftDown = true
                     return nil
                 }
             }
 
-            // 5. Magic Mouse 2 or 3 finger physical click, or 1-finger middle strip physical click
-            let mmFingers = Int(snap.magicMouseActiveFingers)
+            // 4. Magic Mouse 2 or 3 finger physical click, or 1-finger middle strip physical click
             if mmFingers == 2 || mmFingers == 3 {
-                if onTriggerClick(.magicMouseClick(fingers: mmFingers)) {
+                if onTriggerClick(.magicMouseClick(fingers: mmFingers), mods) {
                     suppressedLeftDown = true
                     return nil
                 }
             } else if mmFingers == 1 {
                 let inMiddleStrip = snap.magicMouseCentroidX >= 0.30 && snap.magicMouseCentroidX <= 0.70 &&
                                     snap.magicMouseCentroidY >= 0.25 && snap.magicMouseCentroidY <= 0.78
-                if inMiddleStrip && onTriggerClick(.magicMouseMiddleClick) {
+                if inMiddleStrip && onTriggerClick(.magicMouseMiddleClick, mods) {
                     suppressedLeftDown = true
                     return nil
                 }
+            }
+
+            // 5. Modifier + Left Click custom rules (fn / ctrl / opt / cmd)
+            if let modTrigger = matchingModifierTrigger(from: event.flags),
+               onTriggerClick(modTrigger, mods) {
+                suppressedLeftDown = true
+                return nil
             }
 
             // 6. Opt-in Drag-to-Snap tracking
@@ -410,21 +435,30 @@ public final class ClickTapManager: @unchecked Sendable {
             return Unmanaged.passUnretained(event)
 
         case .rightMouseDown:
-            at_bridge_record_physical_click()
             let snap = at_bridge_get_atomic_snapshot()
+            let mods = Self.extractModifiers(from: event.flags)
+            let tpFingers = Int(snap.trackpadActiveFingers)
+
+            // If macOS Tap-to-Click synthesized rightMouseDown right after a matched 2-finger Trackpad Tap,
+            // suppress the context menu WITHOUT recording a physical click so the tap completes cleanly.
+            if tpFingers == 0 && onSuppressTwoFingerTapClick(mods) {
+                suppressedRightDown = true
+                return nil
+            }
+
+            at_bridge_record_physical_click()
             let deviceKind: DeviceKind = snap.lastIsMagicMouse ? .magicMouse : .trackpad
             onPhysicalClick(deviceKind, snap.lastDeviceID)
 
-            let tpFingers = Int(snap.trackpadActiveFingers)
-            if tpFingers >= 3 && tpFingers <= 5 {
-                if onTriggerClick(.trackpadClick(fingers: tpFingers)) {
+            if tpFingers >= 2 && tpFingers <= 5 {
+                if onTriggerClick(.trackpadClick(fingers: tpFingers), mods) {
                     suppressedRightDown = true
                     return nil
                 }
             }
             let mmFingers = Int(snap.magicMouseActiveFingers)
             if mmFingers == 2 || mmFingers == 3 {
-                if onTriggerClick(.magicMouseClick(fingers: mmFingers)) {
+                if onTriggerClick(.magicMouseClick(fingers: mmFingers), mods) {
                     suppressedRightDown = true
                     return nil
                 }
@@ -443,7 +477,8 @@ public final class ClickTapManager: @unchecked Sendable {
             // macOS buttonNumber: 2 = Button 3 (Middle), 3 = Button 4 (Back), 4 = Button 5 (Forward)
             if rawBtn >= 2 && rawBtn <= 4 {
                 let logicalButton = Int(rawBtn) + 1
-                if onTriggerClick(.mouseButton(button: logicalButton)) {
+                let mods = Self.extractModifiers(from: event.flags)
+                if onTriggerClick(.mouseButton(button: logicalButton), mods) {
                     suppressedOtherButtonsMask |= (1 << UInt32(rawBtn))
                     return nil
                 }
@@ -461,9 +496,57 @@ public final class ClickTapManager: @unchecked Sendable {
             }
             return Unmanaged.passUnretained(event)
 
+        case .scrollWheel:
+            guard opts.twoFingerScrollSuppressionEnabled,
+                  event.getIntegerValueField(.scrollWheelEventIsContinuous) != 0 else {
+                return Unmanaged.passUnretained(event)
+            }
+            let scrollPhase = event.getIntegerValueField(.scrollWheelEventScrollPhase)
+            let momentumPhase = event.getIntegerValueField(.scrollWheelEventMomentumPhase)
+            let dx = event.getDoubleValueField(.scrollWheelEventPointDeltaAxis2)
+            let dy = event.getDoubleValueField(.scrollWheelEventPointDeltaAxis1)
+            let mods = Self.extractModifiers(from: event.flags)
+            let snap = at_bridge_get_atomic_snapshot()
+            let tpFingers = Int(snap.trackpadActiveFingers)
+
+            if momentumPhase != 0 {
+                let shouldSuppress = suppressedCurrentScrollStream ||
+                    onSuppressTwoFingerScroll(dx, dy, mods, tpFingers, true)
+                if momentumPhase == 3 { // kCGMomentumScrollPhaseEnd
+                    suppressedCurrentScrollStream = false
+                }
+                return shouldSuppress ? nil : Unmanaged.passUnretained(event)
+            }
+
+            if scrollPhase == 128 || scrollPhase == 1 { // MayBegin / Began
+                suppressedCurrentScrollStream = false
+            }
+
+            if scrollPhase == 4 || scrollPhase == 8 { // Ended / Cancelled
+                if suppressedCurrentScrollStream || onSuppressTwoFingerScroll(dx, dy, mods, tpFingers, true) {
+                    return nil
+                }
+                return Unmanaged.passUnretained(event)
+            }
+
+            if tpFingers == 2 && onSuppressTwoFingerScroll(dx, dy, mods, tpFingers, false) {
+                suppressedCurrentScrollStream = true
+                return nil
+            }
+            return Unmanaged.passUnretained(event)
+
         default:
             return Unmanaged.passUnretained(event)
         }
+    }
+
+    private static func extractModifiers(from flags: CGEventFlags) -> KeyModifiers {
+        var mods: KeyModifiers = []
+        if flags.contains(.maskCommand) { mods.insert(.command) }
+        if flags.contains(.maskAlternate) { mods.insert(.option) }
+        if flags.contains(.maskControl) { mods.insert(.control) }
+        if flags.contains(.maskShift) { mods.insert(.shift) }
+        return mods
     }
 
     private func matchingModifierTrigger(from flags: CGEventFlags) -> GestureTrigger? {

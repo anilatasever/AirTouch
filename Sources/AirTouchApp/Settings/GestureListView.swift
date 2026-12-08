@@ -40,6 +40,7 @@ struct GestureListView: View {
             if query.isEmpty { return true }
             let haystacks = [
                 rule.name,
+                ShortcutFormatter.formatModifiers(rule.requiredModifiers),
                 L10n.label(for: rule.trigger),
                 L10n.label(for: rule.action),
                 rule.appBundleID ?? ""
@@ -316,8 +317,13 @@ struct GestureListView: View {
 
     @ViewBuilder
     private func ruleCard(_ rule: GestureRule) -> some View {
-        let conflict = ConflictDetector.evaluate(trigger: rule.trigger, preferences: appState.systemPreferences)
-        let isEffectivelyOn = rule.isEnabled && !rule.requiresManualConfirmation && conflict.severity != .locked
+        let conflict = ConflictDetector.evaluate(
+            trigger: rule.trigger,
+            requiredModifiers: rule.requiredModifiers,
+            preferences: appState.systemPreferences
+        )
+        let isEffectivelyLocked = conflict.severity == .locked && !rule.overrideSystemConflict
+        let isEffectivelyOn = rule.isEnabled && !rule.requiresManualConfirmation && !isEffectivelyLocked
         let isDuplicate = duplicateIDs.contains(rule.id)
 
         VStack(alignment: .leading, spacing: 8) {
@@ -363,6 +369,15 @@ struct GestureListView: View {
                             .background(Color.blue.opacity(0.12), in: Capsule())
                         }
 
+                        if rule.overrideSystemConflict && conflict.severity == .locked {
+                            Text(L10n.tr("common.overriddenBadge"))
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.orange)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.orange.opacity(0.14), in: Capsule())
+                        }
+
                         if rule.requiresManualConfirmation {
                             Button(L10n.tr("common.confirmEnable")) {
                                 model.pendingConfirmRule = rule
@@ -374,6 +389,20 @@ struct GestureListView: View {
                     }
 
                     HStack(spacing: 6) {
+                        if !rule.requiredModifiers.isEmpty {
+                            Text(ShortcutFormatter.formatModifiers(rule.requiredModifiers))
+                                .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                                .foregroundStyle(isEffectivelyOn ? Color.accentColor : .secondary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(
+                                    (isEffectivelyOn ? Color.accentColor : Color.secondary).opacity(0.14),
+                                    in: RoundedRectangle(cornerRadius: 4)
+                                )
+                            Text("+")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundStyle(.tertiary)
+                        }
                         Text(L10n.label(for: rule.trigger))
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -444,7 +473,7 @@ struct GestureListView: View {
                 Toggle("", isOn: Binding(
                     get: { isEffectivelyOn },
                     set: { newVal in
-                        guard conflict.severity != .locked, !rule.requiresManualConfirmation else { return }
+                        guard !isEffectivelyLocked, !rule.requiresManualConfirmation else { return }
                         var updated = appState.config
                         if let idx = updated.rules.firstIndex(where: { $0.id == rule.id }) {
                             updated.rules[idx].isEnabled = newVal
@@ -455,19 +484,33 @@ struct GestureListView: View {
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .controlSize(.small)
-                .disabled(conflict.severity == .locked || rule.requiresManualConfirmation)
+                .disabled(isEffectivelyLocked || rule.requiresManualConfirmation)
             }
 
-            if conflict.severity != .none, let reasonKey = conflict.reasonKey {
+            if (isEffectivelyLocked || conflict.severity == .warning), let reasonKey = conflict.reasonKey {
+                let bannerColor: Color = isEffectivelyLocked ? .red : .orange
                 HStack(spacing: 8) {
-                    Image(systemName: conflict.severity == .locked ? "lock.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(conflict.severity == .locked ? .red : .orange)
+                    Image(systemName: isEffectivelyLocked ? "lock.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(bannerColor)
                         .font(.caption)
                     Text(L10n.tr(reasonKey))
                         .font(.caption)
-                        .foregroundStyle(conflict.severity == .locked ? .red : .orange)
+                        .foregroundStyle(bannerColor)
                     Spacer()
-                    if conflict.severity == .locked {
+                    if isEffectivelyLocked {
+                        Button(L10n.tr("common.overrideAndEnable")) {
+                            var updated = appState.config
+                            if let idx = updated.rules.firstIndex(where: { $0.id == rule.id }) {
+                                updated.rules[idx].overrideSystemConflict = true
+                                if !updated.rules[idx].requiresManualConfirmation {
+                                    updated.rules[idx].isEnabled = true
+                                }
+                                appState.saveConfig(updated)
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+
                         Button(L10n.tr("common.openTrackpadSettings")) {
                             appState.openTrackpadSystemSettings()
                         }
@@ -477,10 +520,7 @@ struct GestureListView: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .background(
-                    (conflict.severity == .locked ? Color.red : Color.orange).opacity(0.08),
-                    in: RoundedRectangle(cornerRadius: 7)
-                )
+                .background(bannerColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
             }
 
             if isDuplicate {

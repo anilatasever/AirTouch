@@ -12,6 +12,8 @@ public struct GestureRule: Codable, Sendable, Equatable, Identifiable {
     public var trigger: GestureTrigger
     public var action: Action
     public var appBundleID: String?
+    public var requiredModifiers: KeyModifiers
+    public var overrideSystemConflict: Bool
     public var isEnabled: Bool
     public var requiresManualConfirmation: Bool
 
@@ -21,6 +23,8 @@ public struct GestureRule: Codable, Sendable, Equatable, Identifiable {
         trigger: GestureTrigger,
         action: Action,
         appBundleID: String? = nil,
+        requiredModifiers: KeyModifiers = [],
+        overrideSystemConflict: Bool = false,
         isEnabled: Bool = true,
         requiresManualConfirmation: Bool = false
     ) {
@@ -29,8 +33,29 @@ public struct GestureRule: Codable, Sendable, Equatable, Identifiable {
         self.trigger = trigger
         self.action = action
         self.appBundleID = appBundleID
+        self.requiredModifiers = requiredModifiers
+        self.overrideSystemConflict = overrideSystemConflict
         self.isEnabled = isEnabled
         self.requiresManualConfirmation = requiresManualConfirmation
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, trigger, action, appBundleID
+        case requiredModifiers, overrideSystemConflict
+        case isEnabled, requiresManualConfirmation
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        trigger = try c.decode(GestureTrigger.self, forKey: .trigger)
+        action = try c.decode(Action.self, forKey: .action)
+        appBundleID = try c.decodeIfPresent(String.self, forKey: .appBundleID)
+        requiredModifiers = try c.decodeIfPresent(KeyModifiers.self, forKey: .requiredModifiers) ?? []
+        overrideSystemConflict = try c.decodeIfPresent(Bool.self, forKey: .overrideSystemConflict) ?? false
+        isEnabled = try c.decode(Bool.self, forKey: .isEnabled)
+        requiresManualConfirmation = try c.decode(Bool.self, forKey: .requiresManualConfirmation)
     }
 
     public static func validatedName(_ raw: String) -> String? {
@@ -39,7 +64,7 @@ public struct GestureRule: Codable, Sendable, Equatable, Identifiable {
 
     public var isValid: Bool {
         guard Self.validatedName(name) != nil else { return false }
-        guard trigger.isValid, action.isValid else { return false }
+        guard trigger.isValid, action.isValid, requiredModifiers.isValid else { return false }
         if let bid = appBundleID {
             guard Action.validatedBundleID(bid) != nil else { return false }
         }
@@ -201,17 +226,29 @@ public struct RecognitionMatch: Sendable, Equatable {
     }
 }
 
-/// O(1) indexed rule resolver: pre-indexes active global and per-app rules at construction
-/// so hot-path recognition & ClickTap matching require zero heap allocations and constant time.
+/// O(1) indexed rule resolver: pre-indexes active global and per-app rules by `(trigger, requiredModifiers)`
+/// at construction so hot-path recognition, ClickTap matching, and 2-finger scroll suppression
+/// require zero heap allocations and constant time.
 public struct RuleMatcher: Sendable {
+    private struct IndexKey: Hashable, Sendable {
+        let trigger: GestureTrigger
+        let modifiers: KeyModifiers
+    }
+
     public var rules: [GestureRule] {
         didSet { rebuildIndex() }
     }
     public var excludedAppBundleIDs: Set<String>
     public var pauseInFullScreen: Bool
 
-    private var globalIndex: [GestureTrigger: GestureRule] = [:]
-    private var perAppIndex: [GestureTrigger: [String: GestureRule]] = [:]
+    private var globalIndex: [IndexKey: GestureRule] = [:]
+    private var perAppIndex: [IndexKey: [String: GestureRule]] = [:]
+    private var twoFingerSwipeModifierSets: Set<KeyModifiers> = []
+    private var twoFingerTapModifierSets: Set<KeyModifiers> = []
+    private var twoFingerHoldModifierSets: Set<KeyModifiers> = []
+    public private(set) var hasEnabledTwoFingerScrollRules: Bool = false
+    public private(set) var hasEnabledTwoFingerTapRules: Bool = false
+    public private(set) var hasEnabledTwoFingerHoldRules: Bool = false
 
     public init(
         rules: [GestureRule],
@@ -227,28 +264,62 @@ public struct RuleMatcher: Sendable {
     private mutating func rebuildIndex() {
         globalIndex.removeAll(keepingCapacity: true)
         perAppIndex.removeAll(keepingCapacity: true)
+        twoFingerSwipeModifierSets.removeAll(keepingCapacity: true)
+        twoFingerTapModifierSets.removeAll(keepingCapacity: true)
+        twoFingerHoldModifierSets.removeAll(keepingCapacity: true)
+        hasEnabledTwoFingerScrollRules = false
+        hasEnabledTwoFingerTapRules = false
+        hasEnabledTwoFingerHoldRules = false
+
         for rule in rules where rule.isEnabled && !rule.requiresManualConfirmation {
+            switch rule.trigger {
+            case .trackpadSwipe(let f, _) where f == 2:
+                hasEnabledTwoFingerScrollRules = true
+                twoFingerSwipeModifierSets.insert(rule.requiredModifiers)
+            case .trackpadTap(let f) where f == 2:
+                hasEnabledTwoFingerTapRules = true
+                twoFingerTapModifierSets.insert(rule.requiredModifiers)
+            case .trackpadHold(let f) where f == 2:
+                hasEnabledTwoFingerHoldRules = true
+                twoFingerHoldModifierSets.insert(rule.requiredModifiers)
+            default:
+                break
+            }
+            let key = IndexKey(trigger: rule.trigger, modifiers: rule.requiredModifiers)
             if let bid = rule.appBundleID {
-                var byApp = perAppIndex[rule.trigger] ?? [:]
+                var byApp = perAppIndex[key] ?? [:]
                 if byApp[bid] == nil {
                     byApp[bid] = rule
-                    perAppIndex[rule.trigger] = byApp
+                    perAppIndex[key] = byApp
                 }
-            } else if globalIndex[rule.trigger] == nil {
-                globalIndex[rule.trigger] = rule
+            } else if globalIndex[key] == nil {
+                globalIndex[key] = rule
             }
         }
     }
 
-    /// Returns rule IDs that share an identical `(trigger, appBundleID)` with another enabled rule.
+    public func hasTwoFingerSwipeRule(forModifiers modifiers: KeyModifiers) -> Bool {
+        twoFingerSwipeModifierSets.contains(modifiers)
+    }
+
+    public func hasTwoFingerTapRule(forModifiers modifiers: KeyModifiers) -> Bool {
+        twoFingerTapModifierSets.contains(modifiers)
+    }
+
+    public func hasTwoFingerHoldRule(forModifiers modifiers: KeyModifiers) -> Bool {
+        twoFingerHoldModifierSets.contains(modifiers)
+    }
+
+    /// Returns rule IDs that share an identical `(trigger, requiredModifiers, appBundleID)` with another enabled rule.
     public static func duplicateRuleIDs(in rules: [GestureRule]) -> Set<UUID> {
         struct ScopeKey: Hashable {
             let trigger: GestureTrigger
+            let modifiers: KeyModifiers
             let bundleID: String?
         }
         var groups: [ScopeKey: [UUID]] = [:]
         for rule in rules where rule.isEnabled && !rule.requiresManualConfirmation {
-            let key = ScopeKey(trigger: rule.trigger, bundleID: rule.appBundleID)
+            let key = ScopeKey(trigger: rule.trigger, modifiers: rule.requiredModifiers, bundleID: rule.appBundleID)
             groups[key, default: []].append(rule.id)
         }
         var dupes = Set<UUID>()
@@ -258,12 +329,50 @@ public struct RuleMatcher: Sendable {
         return dupes
     }
 
+    private static func isTwoFingerTrackpadTrigger(_ trigger: GestureTrigger) -> Bool {
+        switch trigger {
+        case .trackpadTap(let f), .trackpadClick(let f), .trackpadSwipe(let f, _),
+             .trackpadPinch(let f, _), .trackpadRotate(let f, _), .trackpadHold(let f):
+            return f == 2
+        default:
+            return false
+        }
+    }
+
+    private func lookupCandidate(
+        trigger: GestureTrigger,
+        modifiers: KeyModifiers,
+        frontmostBundleID: String?,
+        systemPreferences: SystemTrackpadPreferences
+    ) -> GestureRule? {
+        let key = IndexKey(trigger: trigger, modifiers: modifiers)
+
+        func isAllowed(_ rule: GestureRule) -> Bool {
+            if !rule.requiredModifiers.isEmpty || rule.overrideSystemConflict {
+                return true
+            }
+            return ConflictDetector.evaluate(trigger: trigger, preferences: systemPreferences).severity != .locked
+        }
+
+        // 1. O(1) per-app override has strict priority over global rules
+        if let bid = frontmostBundleID, let perApp = perAppIndex[key]?[bid], isAllowed(perApp) {
+            return perApp
+        }
+
+        // 2. O(1) global fallback
+        if let global = globalIndex[key], isAllowed(global) {
+            return global
+        }
+        return nil
+    }
+
     public func match(
         trigger: GestureTrigger,
         frontmostBundleID: String?,
         isFullScreen: Bool,
         isPaused: Bool,
-        systemPreferences: SystemTrackpadPreferences
+        systemPreferences: SystemTrackpadPreferences,
+        activeModifiers: KeyModifiers = []
     ) -> GestureRule? {
         guard !isPaused else { return nil }
         if pauseInFullScreen && isFullScreen {
@@ -272,18 +381,29 @@ public struct RuleMatcher: Sendable {
         if let bid = frontmostBundleID, excludedAppBundleIDs.contains(bid) {
             return nil
         }
-        // Locked system-conflicting gestures never fire until user disables conflicting macOS setting.
-        if ConflictDetector.evaluate(trigger: trigger, preferences: systemPreferences).severity == .locked {
-            return nil
+
+        // Exact modifier match first (e.g. Option + 2-Finger Swipe, or unmodified rule when no modifiers held)
+        if let exact = lookupCandidate(
+            trigger: trigger,
+            modifiers: activeModifiers,
+            frontmostBundleID: frontmostBundleID,
+            systemPreferences: systemPreferences
+        ) {
+            return exact
         }
 
-        // 1. O(1) per-app override has strict priority over global rules
-        if let bid = frontmostBundleID, let perApp = perAppIndex[trigger]?[bid] {
-            return perApp
+        // For 3+ finger / non-2F triggers, fall back to unmodified rule if user happens to hold a modifier
+        // (2-finger unmodified rules never fire while holding modifiers so Cmd+Scroll zoom stays untouched).
+        if !activeModifiers.isEmpty && !Self.isTwoFingerTrackpadTrigger(trigger) {
+            return lookupCandidate(
+                trigger: trigger,
+                modifiers: [],
+                frontmostBundleID: frontmostBundleID,
+                systemPreferences: systemPreferences
+            )
         }
 
-        // 2. O(1) global fallback
-        return globalIndex[trigger]
+        return nil
     }
 
     public func match(
@@ -291,14 +411,16 @@ public struct RuleMatcher: Sendable {
         frontmostBundleID: String?,
         isFullScreen: Bool,
         isPaused: Bool,
-        systemPreferences: SystemTrackpadPreferences
+        systemPreferences: SystemTrackpadPreferences,
+        activeModifiers: KeyModifiers = []
     ) -> GestureRule? {
         if let primaryRule = match(
             trigger: recognition.primary,
             frontmostBundleID: frontmostBundleID,
             isFullScreen: isFullScreen,
             isPaused: isPaused,
-            systemPreferences: systemPreferences
+            systemPreferences: systemPreferences,
+            activeModifiers: activeModifiers
         ) {
             return primaryRule
         }
@@ -308,9 +430,84 @@ public struct RuleMatcher: Sendable {
                 frontmostBundleID: frontmostBundleID,
                 isFullScreen: isFullScreen,
                 isPaused: isPaused,
-                systemPreferences: systemPreferences
+                systemPreferences: systemPreferences,
+                activeModifiers: activeModifiers
             )
         }
         return nil
+    }
+
+    /// Axis-aware O(1) check for ClickTap: returns true if a continuous 2-finger trackpad scroll event
+    /// along `(deltaX, deltaY)` should be suppressed because a matching 2-finger Swipe rule is active.
+    public func shouldSuppressTwoFingerScroll(
+        deltaX: Double,
+        deltaY: Double,
+        activeModifiers: KeyModifiers,
+        frontmostBundleID: String?,
+        isFullScreen: Bool,
+        isPaused: Bool,
+        systemPreferences: SystemTrackpadPreferences
+    ) -> Bool {
+        guard hasEnabledTwoFingerScrollRules, !isPaused else { return false }
+        if pauseInFullScreen && isFullScreen { return false }
+        if let bid = frontmostBundleID, excludedAppBundleIDs.contains(bid) { return false }
+
+        let absX = abs(deltaX)
+        let absY = abs(deltaY)
+
+        if absX == 0 && absY == 0 {
+            let hasHoriz = lookupCandidate(
+                trigger: .trackpadSwipe(fingers: 2, direction: .left),
+                modifiers: activeModifiers,
+                frontmostBundleID: frontmostBundleID,
+                systemPreferences: systemPreferences
+            ) != nil || lookupCandidate(
+                trigger: .trackpadSwipe(fingers: 2, direction: .right),
+                modifiers: activeModifiers,
+                frontmostBundleID: frontmostBundleID,
+                systemPreferences: systemPreferences
+            ) != nil
+            let hasVert = lookupCandidate(
+                trigger: .trackpadSwipe(fingers: 2, direction: .up),
+                modifiers: activeModifiers,
+                frontmostBundleID: frontmostBundleID,
+                systemPreferences: systemPreferences
+            ) != nil || lookupCandidate(
+                trigger: .trackpadSwipe(fingers: 2, direction: .down),
+                modifiers: activeModifiers,
+                frontmostBundleID: frontmostBundleID,
+                systemPreferences: systemPreferences
+            ) != nil
+            // If user holds a modifier key (e.g. Option), suppress Began packet if any 2F swipe matches.
+            // Without modifiers, only suppress zero-delta Began if BOTH axes are mapped so native scrolling on the unmapped axis stays smooth.
+            return !activeModifiers.isEmpty ? (hasHoriz || hasVert) : (hasHoriz && hasVert)
+        }
+
+        // Only suppress the dominant axis so e.g. mapping Left/Right 2F swipe preserves vertical scrolling!
+        if absX > absY {
+            return lookupCandidate(
+                trigger: .trackpadSwipe(fingers: 2, direction: .left),
+                modifiers: activeModifiers,
+                frontmostBundleID: frontmostBundleID,
+                systemPreferences: systemPreferences
+            ) != nil || lookupCandidate(
+                trigger: .trackpadSwipe(fingers: 2, direction: .right),
+                modifiers: activeModifiers,
+                frontmostBundleID: frontmostBundleID,
+                systemPreferences: systemPreferences
+            ) != nil
+        } else {
+            return lookupCandidate(
+                trigger: .trackpadSwipe(fingers: 2, direction: .up),
+                modifiers: activeModifiers,
+                frontmostBundleID: frontmostBundleID,
+                systemPreferences: systemPreferences
+            ) != nil || lookupCandidate(
+                trigger: .trackpadSwipe(fingers: 2, direction: .down),
+                modifiers: activeModifiers,
+                frontmostBundleID: frontmostBundleID,
+                systemPreferences: systemPreferences
+            ) != nil
+        }
     }
 }

@@ -338,6 +338,8 @@ public enum ConfigStore {
         "trigger",
         "action",
         "appBundleID",
+        "requiredModifiers",
+        "overrideSystemConflict",
         "isEnabled",
         "requiresManualConfirmation"
     ]
@@ -527,6 +529,12 @@ public enum ConfigStore {
                     let extra = Set(rDict.keys).subtracting(allowedRuleKeys)
                     if !extra.isEmpty {
                         throw ConfigError.unknownNestedKeys(section: "rules[\(idx)]", keys: extra.sorted())
+                    }
+                    if let reqModDict = rDict["requiredModifiers"] as? [String: Any] {
+                        let extraMods = Set(reqModDict.keys).subtracting(["rawValue"])
+                        if !extraMods.isEmpty {
+                            throw ConfigError.unknownNestedKeys(section: "rules[\(idx)].requiredModifiers", keys: extraMods.sorted())
+                        }
                     }
                     try validateEnumPayloadDict(
                         rDict["trigger"],

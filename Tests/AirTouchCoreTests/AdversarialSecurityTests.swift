@@ -672,5 +672,27 @@ struct AdversarialSecurityTests {
         #expect(throws: ConfigError.unknownNestedKeys(section: "windowHotkeys[0].modifiers", keys: ["injected"])) {
             _ = try ConfigStore.decodeStrict(from: badModData)
         }
+
+        // Spoofed unknown key inside rules[0].requiredModifiers and invalid bitmask must both be rejected
+        root = try #require(JSONSerialization.jsonObject(with: baseData) as? [String: Any])
+        var rules = try #require(root["rules"] as? [[String: Any]])
+        rules[0]["requiredModifiers"] = ["rawValue": 2, "evilKey": true]
+        root["rules"] = rules
+        let badRuleModData = try JSONSerialization.data(withJSONObject: root)
+        #expect(throws: ConfigError.unknownNestedKeys(section: "rules[0].requiredModifiers", keys: ["evilKey"])) {
+            _ = try ConfigStore.decodeStrict(from: badRuleModData)
+        }
+
+        let badRuleBitmask = AirTouchConfig(rules: [
+            GestureRule(
+                name: "Bad Mod Bits",
+                trigger: .trackpadSwipe(fingers: 2, direction: .left),
+                action: .mouseClick(.middle),
+                requiredModifiers: KeyModifiers(rawValue: 0xFF)
+            )
+        ])
+        #expect(throws: ConfigError.invalidRule(index: 0)) {
+            try badRuleBitmask.validate()
+        }
     }
 }

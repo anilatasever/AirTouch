@@ -126,17 +126,46 @@ struct ConfigSecurityTests {
         #expect(loaded == config)
     }
 
-    @Test("Rejects invalid trigger finger counts during decode")
-    func rejectsInvalidTriggerCounts() throws {
+    @Test("Rejects invalid trigger finger counts and preserves 2-finger rules with modifiers/overrides")
+    func rejectsInvalidTriggerCountsAndSupportsTwoFingerRules() throws {
         let invalid = AirTouchConfig(rules: [
             GestureRule(
-                name: "Illegal 2F Trackpad Tap",
-                trigger: .trackpadTap(fingers: 2),
+                name: "Illegal 1F Trackpad Tap",
+                trigger: .trackpadTap(fingers: 1),
                 action: .mouseClick(.middle)
             )
         ])
         #expect(throws: ConfigError.invalidRule(index: 0)) {
             _ = try ConfigStore.encode(invalid)
         }
+
+        let validTwoFinger = AirTouchConfig(rules: [
+            GestureRule(
+                name: "Option 2F Swipe",
+                trigger: .trackpadSwipe(fingers: 2, direction: .left),
+                action: .browser(.previousTab),
+                requiredModifiers: [.option],
+                overrideSystemConflict: true
+            ),
+            GestureRule(
+                name: "2F Tap",
+                trigger: .trackpadTap(fingers: 2),
+                action: .mouseClick(.middle)
+            )
+        ])
+        let encoded = try ConfigStore.encode(validTwoFinger)
+        let decoded = try ConfigStore.decodeStrict(from: encoded)
+        #expect(decoded == validTwoFinger)
+
+        // Legacy rule JSON without requiredModifiers/overrideSystemConflict decodes cleanly with safe defaults
+        var root = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        var rules = try #require(root["rules"] as? [[String: Any]])
+        rules[0].removeValue(forKey: "requiredModifiers")
+        rules[0].removeValue(forKey: "overrideSystemConflict")
+        root["rules"] = rules
+        let legacyData = try JSONSerialization.data(withJSONObject: root)
+        let decodedLegacy = try ConfigStore.decodeStrict(from: legacyData)
+        #expect(decodedLegacy.rules[0].requiredModifiers.isEmpty)
+        #expect(decodedLegacy.rules[0].overrideSystemConflict == false)
     }
 }

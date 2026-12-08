@@ -159,9 +159,9 @@ public enum GestureTrigger: Codable, Sendable, Equatable, Hashable {
     public var isValid: Bool {
         switch self {
         case .trackpadTap(let f):
-            return f >= 3 && f <= 5
+            return f >= 2 && f <= 5
         case .trackpadClick(let f):
-            return f >= 3 && f <= 5
+            return f >= 2 && f <= 5
         case .trackpadTipTap(let resting, _):
             return resting >= 1 && resting <= 3
         case .trackpadPinch(let f, _):
@@ -169,9 +169,9 @@ public enum GestureTrigger: Codable, Sendable, Equatable, Hashable {
         case .trackpadRotate(let f, _):
             return f >= 2 && f <= 4
         case .trackpadHold(let f):
-            return f >= 3 && f <= 5
+            return f >= 2 && f <= 5
         case .trackpadSwipe(let f, _):
-            return f >= 3 && f <= 5
+            return f >= 2 && f <= 5
         case .trackpadCornerTap(_, let f):
             return f == 1 || f == 3
         case .trackpadCornerClick:
@@ -205,20 +205,20 @@ public enum GestureTrigger: Codable, Sendable, Equatable, Hashable {
     /// Complete catalog of user-selectable triggers shown in the editor.
     public static var allCatalogTriggers: [GestureTrigger] {
         var list: [GestureTrigger] = []
-        // Trackpad
-        for f in 3...5 { list.append(.trackpadTap(fingers: f)) }
-        for f in 3...5 { list.append(.trackpadClick(fingers: f)) }
+        // Trackpad (including full 2-finger support matching multitouch.app)
+        for f in 2...5 { list.append(.trackpadTap(fingers: f)) }
+        for f in 2...5 { list.append(.trackpadClick(fingers: f)) }
         for r in 1...3 {
             for s in TipTapSide.allCases { list.append(.trackpadTipTap(restingFingers: r, side: s)) }
         }
-        for f in [3, 4, 5, 2] {
+        for f in [2, 3, 4, 5] {
             for d in PinchDirection.allCases { list.append(.trackpadPinch(fingers: f, direction: d)) }
         }
-        for f in [3, 4, 2] {
+        for f in [2, 3, 4] {
             for d in RotateDirection.allCases { list.append(.trackpadRotate(fingers: f, direction: d)) }
         }
-        for f in 3...5 { list.append(.trackpadHold(fingers: f)) }
-        for f in [5, 4, 3] {
+        for f in 2...5 { list.append(.trackpadHold(fingers: f)) }
+        for f in [2, 3, 4, 5] {
             for d in SwipeDirection.allCases { list.append(.trackpadSwipe(fingers: f, direction: d)) }
         }
         for c in CornerRegion.allCases {

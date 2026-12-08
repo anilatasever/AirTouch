@@ -29,6 +29,8 @@ private final class GestureEditorModel: ObservableObject {
     @Published var deviceKind: DeviceKind = .trackpad
     @Published var gestureCategory: GestureCategory = .tap
     @Published var trigger: GestureTrigger = .trackpadTap(fingers: 3)
+    @Published var requiredModifiers: KeyModifiers = []
+    @Published var overrideSystemConflict: Bool = false
     @Published var category: EditorActionCategory = .mouse
     @Published var mouseKind: MouseClickKind = .middle
     @Published var shortcutKeyCode: UInt16 = 17
@@ -49,6 +51,8 @@ private final class GestureEditorModel: ObservableObject {
             self.deviceKind = rule.trigger.deviceKind
             self.gestureCategory = rule.trigger.category
             self.trigger = rule.trigger
+            self.requiredModifiers = rule.requiredModifiers
+            self.overrideSystemConflict = rule.overrideSystemConflict
             self.scopeBundleID = rule.appBundleID ?? ""
             switch rule.action {
             case .mouseClick(let k):
@@ -129,7 +133,7 @@ private final class GestureEditorModel: ObservableObject {
         }
         let matching = triggersForCurrentCategory()
         if !matching.contains(trigger), let firstTrigger = matching.first {
-            trigger = firstTrigger
+            selectTrigger(firstTrigger)
         }
     }
 
@@ -137,7 +141,25 @@ private final class GestureEditorModel: ObservableObject {
         gestureCategory = newCategory
         let matching = triggersForCurrentCategory()
         if !matching.contains(trigger), let firstTrigger = matching.first {
-            trigger = firstTrigger
+            selectTrigger(firstTrigger)
+        }
+    }
+
+    func selectTrigger(_ newTrigger: GestureTrigger) {
+        if trigger != newTrigger {
+            trigger = newTrigger
+            overrideSystemConflict = false
+            if case .modifierClick = newTrigger {
+                requiredModifiers = []
+            }
+        }
+    }
+
+    func toggleModifier(_ mod: KeyModifiers) {
+        if requiredModifiers.contains(mod) {
+            requiredModifiers.remove(mod)
+        } else {
+            requiredModifiers.insert(mod)
         }
     }
 }
@@ -170,7 +192,18 @@ struct GestureEditorView: View {
     }
 
     private var conflictInfo: ConflictInfo {
-        ConflictDetector.evaluate(trigger: model.trigger, preferences: systemPreferences)
+        ConflictDetector.evaluate(
+            trigger: model.trigger,
+            requiredModifiers: model.requiredModifiers,
+            preferences: systemPreferences
+        )
+    }
+
+    private var showsModifierStrip: Bool {
+        if case .modifierClick = model.trigger {
+            return false
+        }
+        return true
     }
 
     private var canSave: Bool {
@@ -201,7 +234,7 @@ struct GestureEditorView: View {
             Divider()
             footerBar
         }
-        .frame(width: 840, height: 610)
+        .frame(width: 850, height: 640)
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
@@ -222,6 +255,17 @@ struct GestureEditorView: View {
             // Live Trigger -> Action visual badge
             HStack(spacing: 10) {
                 HStack(spacing: 6) {
+                    if !model.requiredModifiers.isEmpty {
+                        Text(ShortcutFormatter.formatModifiers(model.requiredModifiers))
+                            .font(.system(size: 11, weight: .bold, design: .rounded))
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 5))
+                        Text("+")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.secondary)
+                    }
                     Image(systemName: L10n.symbolName(for: model.trigger))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Color.accentColor)
@@ -422,29 +466,54 @@ struct GestureEditorView: View {
                 .padding(.vertical, 2)
             }
 
+            if showsModifierStrip {
+                modifierStrip
+            }
+
             if conflictInfo.severity != .none, let reasonKey = conflictInfo.reasonKey {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: conflictInfo.severity == .locked ? "lock.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(conflictInfo.severity == .locked ? .red : .orange)
-                        .font(.caption)
-                        .padding(.top, 1)
-                    VStack(alignment: .leading, spacing: 4) {
+                let isLockedUnoverridden = conflictInfo.severity == .locked && !model.overrideSystemConflict
+                let accentColor: Color = isLockedUnoverridden ? .red : .orange
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: isLockedUnoverridden ? "lock.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(accentColor)
+                            .font(.caption)
+                            .padding(.top, 1)
                         Text(L10n.tr(reasonKey))
                             .font(.caption2)
-                            .foregroundStyle(conflictInfo.severity == .locked ? .red : .orange)
+                            .foregroundStyle(accentColor)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+
+                    HStack(spacing: 8) {
+                        if showsModifierStrip && !model.requiredModifiers.contains(.option) {
+                            Button(L10n.tr("editor.quickAddOption")) {
+                                model.requiredModifiers.insert(.option)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+
+                        if conflictInfo.severity == .locked {
+                            Toggle(L10n.tr("editor.overrideConflict"), isOn: $model.overrideSystemConflict)
+                                .toggleStyle(.checkbox)
+                                .controlSize(.small)
+                                .font(.caption2.weight(.medium))
+                        }
+
+                        Spacer(minLength: 0)
+
                         if conflictInfo.severity == .locked, let openSettings = onOpenTrackpadSettings {
                             Button(L10n.tr("common.openTrackpadSettings"), action: openSettings)
                                 .buttonStyle(.link)
                                 .font(.caption2.weight(.semibold))
                         }
                     }
-                    Spacer(minLength: 0)
                 }
                 .padding(9)
-                .background(
-                    (conflictInfo.severity == .locked ? Color.red : Color.orange).opacity(0.10),
-                    in: RoundedRectangle(cornerRadius: 8)
-                )
+                .background(accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
             }
         }
         .padding(14)
@@ -453,6 +522,69 @@ struct GestureEditorView: View {
             RoundedRectangle(cornerRadius: 12)
                 .strokeBorder(Color.secondary.opacity(0.18), lineWidth: 1)
         )
+    }
+
+    private var modifierStrip: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Text(L10n.tr("editor.modifiersLabel"))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                HStack(spacing: 5) {
+                    modifierKeycap(.control, symbol: "⌃")
+                    modifierKeycap(.option, symbol: "⌥")
+                    modifierKeycap(.shift, symbol: "⇧")
+                    modifierKeycap(.command, symbol: "⌘")
+                    if !model.requiredModifiers.isEmpty {
+                        Button {
+                            model.requiredModifiers = []
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help(L10n.tr("shortcut.clear"))
+                    }
+                }
+            }
+            Text(L10n.tr("editor.modifiersHint"))
+                .font(.system(size: 10))
+                .foregroundStyle(.tertiary)
+                .lineLimit(2)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(
+                    model.requiredModifiers.isEmpty ? Color.secondary.opacity(0.16) : Color.accentColor.opacity(0.45),
+                    lineWidth: 1
+                )
+        )
+    }
+
+    private func modifierKeycap(_ mod: KeyModifiers, symbol: String) -> some View {
+        let active = model.requiredModifiers.contains(mod)
+        return Button {
+            model.toggleModifier(mod)
+        } label: {
+            Text(symbol)
+                .font(.system(size: 12, weight: .semibold))
+                .frame(width: 26, height: 22)
+                .foregroundStyle(active ? .white : .primary)
+                .background(
+                    active ? Color.accentColor : Color(nsColor: .controlBackgroundColor),
+                    in: RoundedRectangle(cornerRadius: 5)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5)
+                        .strokeBorder(active ? Color.accentColor : Color.secondary.opacity(0.28), lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
     }
 
     private func devicePill(_ kind: DeviceKind, icon: String, title: String) -> some View {
@@ -485,12 +617,16 @@ struct GestureEditorView: View {
 
     private func triggerTile(_ t: GestureTrigger) -> some View {
         let isSelected = model.trigger == t
-        let conflict = ConflictDetector.evaluate(trigger: t, preferences: systemPreferences)
-        let isLocked = conflict.severity == .locked
+        let conflict = ConflictDetector.evaluate(
+            trigger: t,
+            requiredModifiers: model.requiredModifiers,
+            preferences: systemPreferences
+        )
+        let isLocked = conflict.severity == .locked && !(isSelected && model.overrideSystemConflict)
         let isWarning = conflict.severity == .warning
 
         return Button {
-            model.trigger = t
+            model.selectTrigger(t)
         } label: {
             HStack(spacing: 8) {
                 ZStack {
@@ -919,19 +1055,36 @@ struct GestureEditorView: View {
                 .keyboardShortcut(.cancelAction)
             Button(L10n.tr("common.save")) {
                 let trimmedScope = model.scopeBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-                let autoName = String("\(L10n.label(for: model.trigger)) → \(L10n.label(for: model.builtAction))".prefix(120))
+                let modPrefix = model.requiredModifiers.isEmpty ? "" : "\(ShortcutFormatter.formatModifiers(model.requiredModifiers)) + "
+                let autoName = String("\(modPrefix)\(L10n.label(for: model.trigger)) → \(L10n.label(for: model.builtAction))".prefix(120))
                 let finalName = GestureRule.validatedName(model.name) ?? autoName
 
                 // Preserve confirmation lock for imported external rules so editing/saving cannot bypass
                 // the explicit anti-spoofing confirmation prompt in GestureListView.
                 let preserveConfirmation = existingRule?.requiresManualConfirmation ?? false
+                let effectivelyLocked = conflictInfo.severity == .locked && !model.overrideSystemConflict
+                let wasPreviouslyLocked: Bool
+                if let existing = existingRule {
+                    let prevConflict = ConflictDetector.evaluate(
+                        trigger: existing.trigger,
+                        requiredModifiers: existing.requiredModifiers,
+                        preferences: systemPreferences
+                    )
+                    wasPreviouslyLocked = prevConflict.severity == .locked && !existing.overrideSystemConflict
+                } else {
+                    wasPreviouslyLocked = false
+                }
+                let desiredEnabled = wasPreviouslyLocked ? true : (existingRule?.isEnabled ?? true)
+
                 let rule = GestureRule(
                     id: existingRule?.id ?? UUID(),
                     name: finalName,
                     trigger: model.trigger,
                     action: model.builtAction,
                     appBundleID: trimmedScope.isEmpty ? nil : trimmedScope,
-                    isEnabled: !preserveConfirmation && conflictInfo.severity != .locked && (existingRule?.isEnabled ?? true),
+                    requiredModifiers: model.requiredModifiers,
+                    overrideSystemConflict: model.overrideSystemConflict,
+                    isEnabled: !preserveConfirmation && !effectivelyLocked && desiredEnabled,
                     requiresManualConfirmation: preserveConfirmation
                 )
                 onSave(rule)
