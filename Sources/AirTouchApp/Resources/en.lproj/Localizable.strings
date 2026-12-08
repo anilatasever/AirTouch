@@ -140,6 +140,11 @@
 "editor.short.swipe" = "%d-Finger %@";
 "editor.short.cornerTap" = "%@ (%dF Tap)";
 "editor.short.cornerClick" = "%@ (Click)";
+"editor.corner.modeClick" = "Physical Click";
+"editor.corner.modeTap1" = "1-Finger Tap";
+"editor.corner.modeTap3" = "3-Finger Tap";
+"editor.corner.hint" = "Click the trackpad corner you want to assign";
+"editor.corner.zoneBadge" = "Corner zone: %d%%";
 "editor.short.mmMiddleTap" = "Middle Strip Tap";
 "editor.short.mmMiddleClick" = "Middle Strip Click";
 "editor.short.mmTipTap" = "TipTap (%@)";

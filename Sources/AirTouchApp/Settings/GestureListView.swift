@@ -94,6 +94,7 @@ struct GestureListView: View {
                 existingRule: nil,
                 initialDeviceKind: deviceKind,
                 systemPreferences: appState.systemPreferences,
+                cornerSize: appState.config.sensitivity.cornerSize,
                 onOpenTrackpadSettings: { appState.openTrackpadSystemSettings() }
             ) { newRule in
                 var updated = appState.config
@@ -106,6 +107,7 @@ struct GestureListView: View {
                 existingRule: rule,
                 initialDeviceKind: rule.trigger.deviceKind,
                 systemPreferences: appState.systemPreferences,
+                cornerSize: appState.config.sensitivity.cornerSize,
                 onOpenTrackpadSettings: { appState.openTrackpadSystemSettings() }
             ) { saved in
                 var updated = appState.config
@@ -333,10 +335,19 @@ struct GestureListView: View {
                     RoundedRectangle(cornerRadius: 10)
                         .fill(isEffectivelyOn ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.10))
                         .frame(width: 42, height: 42)
-                    Image(systemName: L10n.symbolName(for: rule.trigger))
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(isEffectivelyOn ? Color.accentColor : Color.secondary)
+                    if let corner = rule.trigger.cornerRegion {
+                        TrackpadCornerIcon(
+                            corner: corner,
+                            activeColor: isEffectivelyOn ? Color.accentColor : Color.secondary
+                        )
+                        .frame(width: 26, height: 20)
                         .frame(width: 42, height: 42)
+                    } else {
+                        Image(systemName: L10n.symbolName(for: rule.trigger))
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(isEffectivelyOn ? Color.accentColor : Color.secondary)
+                            .frame(width: 42, height: 42)
+                    }
 
                     Text(rule.trigger.fingerCountBadge)
                         .font(.system(size: 9, weight: .bold, design: .rounded))

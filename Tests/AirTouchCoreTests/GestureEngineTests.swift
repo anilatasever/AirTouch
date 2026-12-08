@@ -558,4 +558,26 @@ struct GestureEngineTests {
             activeModifiers: []
         ) == nil)
     }
+
+    @Test("All 4 Trackpad CornerRegion coordinates, cornerRegion helper, and corner click/tap triggers match geometry")
+    func cornerRegionGeometryAndTriggers() {
+        let cs: Float = 0.18
+        #expect(CornerRegion.detect(x: 0.08, y: 0.92, cornerSize: cs) == .topLeft)
+        #expect(CornerRegion.detect(x: 0.92, y: 0.92, cornerSize: cs) == .topRight)
+        #expect(CornerRegion.detect(x: 0.08, y: 0.08, cornerSize: cs) == .bottomLeft)
+        #expect(CornerRegion.detect(x: 0.92, y: 0.08, cornerSize: cs) == .bottomRight)
+        #expect(CornerRegion.detect(x: 0.50, y: 0.50, cornerSize: cs) == nil)
+        #expect(CornerRegion.detect(x: 0.50, y: 0.95, cornerSize: cs) == nil)
+        #expect(CornerRegion.detect(x: 0.05, y: 0.50, cornerSize: cs) == nil)
+
+        for corner in CornerRegion.allCases {
+            #expect(GestureTrigger.trackpadCornerClick(corner: corner).cornerRegion == corner)
+            #expect(GestureTrigger.trackpadCornerTap(corner: corner, fingers: 1).cornerRegion == corner)
+            #expect(GestureTrigger.trackpadCornerTap(corner: corner, fingers: 3).cornerRegion == corner)
+            #expect(GestureTrigger.trackpadCornerClick(corner: corner).isValid)
+            #expect(GestureTrigger.trackpadCornerTap(corner: corner, fingers: 1).isValid)
+            #expect(GestureTrigger.trackpadCornerTap(corner: corner, fingers: 3).isValid)
+        }
+        #expect(GestureTrigger.trackpadTap(fingers: 3).cornerRegion == nil)
+    }
 }

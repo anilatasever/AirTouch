@@ -140,6 +140,11 @@
 "editor.short.swipe" = "%d Parmak %@";
 "editor.short.cornerTap" = "%@ (%dP Tap)";
 "editor.short.cornerClick" = "%@ (Fiziksel Tık)";
+"editor.corner.modeClick" = "Fiziksel Tık";
+"editor.corner.modeTap1" = "1 Parmak Tap";
+"editor.corner.modeTap3" = "3 Parmak Tap";
+"editor.corner.hint" = "Trackpad üzerinde kullanmak istediğiniz köşeye tıklayın";
+"editor.corner.zoneBadge" = "Köşe alanı: %%%d";
 "editor.short.mmMiddleTap" = "Orta Şerit Tap";
 "editor.short.mmMiddleClick" = "Orta Şerit Tık";
 "editor.short.mmTipTap" = "TipTap (%@)";

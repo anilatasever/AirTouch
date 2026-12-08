@@ -226,18 +226,23 @@ struct TouchVisualizerView: View {
         let cs = CGFloat(appState.config.sensitivity.cornerSize)
         let cw = cs * size.width
         let ch = cs * size.height
-        let corners = [
-            CGRect(x: 0, y: 0, width: cw, height: ch),
-            CGRect(x: size.width - cw, y: 0, width: cw, height: ch),
-            CGRect(x: 0, y: size.height - ch, width: cw, height: ch),
-            CGRect(x: size.width - cw, y: size.height - ch, width: cw, height: ch)
+        let corners: [(CornerRegion, CGRect)] = [
+            (.topLeft, CGRect(x: 0, y: 0, width: cw, height: ch)),
+            (.topRight, CGRect(x: size.width - cw, y: 0, width: cw, height: ch)),
+            (.bottomLeft, CGRect(x: 0, y: size.height - ch, width: cw, height: ch)),
+            (.bottomRight, CGRect(x: size.width - cw, y: size.height - ch, width: cw, height: ch))
         ]
-        for rect in corners {
+        for (region, rect) in corners {
+            context.fill(Path(rect), with: .color(.cyan.opacity(0.05)))
             context.stroke(
                 Path(rect),
-                with: .color(.cyan.opacity(0.28)),
+                with: .color(.cyan.opacity(0.32)),
                 style: StrokeStyle(lineWidth: 1, dash: [4, 3])
             )
+            let label = Text(L10n.label(for: region))
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(.cyan.opacity(0.55))
+            context.draw(label, at: CGPoint(x: rect.midX, y: rect.midY), anchor: .center)
         }
     }
 

@@ -126,6 +126,15 @@ public enum GestureTrigger: Codable, Sendable, Equatable, Hashable {
         }
     }
 
+    public var cornerRegion: CornerRegion? {
+        switch self {
+        case .trackpadCornerClick(let corner), .trackpadCornerTap(let corner, _):
+            return corner
+        default:
+            return nil
+        }
+    }
+
     public var fingerCountBadge: String {
         switch self {
         case .trackpadTap(let f), .trackpadClick(let f), .trackpadPinch(let f, _),

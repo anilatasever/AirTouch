@@ -456,6 +456,16 @@ public final class ClickTapManager: @unchecked Sendable {
                     suppressedRightDown = true
                     return nil
                 }
+            } else if tpFingers == 1 {
+                // Support Trackpad 1-finger corner click even when macOS Secondary Click is set to bottom corner
+                if let corner = CornerRegion.detect(
+                    x: snap.trackpadCentroidX,
+                    y: snap.trackpadCentroidY,
+                    cornerSize: opts.cornerSize
+                ), onTriggerClick(.trackpadCornerClick(corner: corner), mods) {
+                    suppressedRightDown = true
+                    return nil
+                }
             }
             let mmFingers = Int(snap.magicMouseActiveFingers)
             if mmFingers == 2 || mmFingers == 3 {

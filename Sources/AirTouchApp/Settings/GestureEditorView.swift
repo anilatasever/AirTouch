@@ -168,6 +168,7 @@ struct GestureEditorView: View {
     let existingRule: GestureRule?
     let initialDeviceKind: DeviceKind
     let systemPreferences: SystemTrackpadPreferences
+    let cornerSize: Float
     let onOpenTrackpadSettings: (() -> Void)?
     let onSave: (GestureRule) -> Void
 
@@ -178,12 +179,14 @@ struct GestureEditorView: View {
         existingRule: GestureRule?,
         initialDeviceKind: DeviceKind = .trackpad,
         systemPreferences: SystemTrackpadPreferences,
+        cornerSize: Float = SensitivitySettings.default.cornerSize,
         onOpenTrackpadSettings: (() -> Void)? = nil,
         onSave: @escaping (GestureRule) -> Void
     ) {
         self.existingRule = existingRule
         self.initialDeviceKind = initialDeviceKind
         self.systemPreferences = systemPreferences
+        self.cornerSize = cornerSize
         self.onOpenTrackpadSettings = onOpenTrackpadSettings
         self.onSave = onSave
         self._model = StateObject(
@@ -234,7 +237,7 @@ struct GestureEditorView: View {
             Divider()
             footerBar
         }
-        .frame(width: 850, height: 640)
+        .frame(width: 860, height: 676)
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
@@ -266,9 +269,14 @@ struct GestureEditorView: View {
                             .font(.caption2.weight(.bold))
                             .foregroundStyle(.secondary)
                     }
-                    Image(systemName: L10n.symbolName(for: model.trigger))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
+                    if let corner = model.trigger.cornerRegion {
+                        TrackpadCornerIcon(corner: corner)
+                            .frame(width: 22, height: 16)
+                    } else {
+                        Image(systemName: L10n.symbolName(for: model.trigger))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                    }
                     Text(model.trigger.fingerCountBadge)
                         .font(.system(size: 10, weight: .bold, design: .rounded))
                         .foregroundStyle(.white)
@@ -456,14 +464,26 @@ struct GestureEditorView: View {
 
             Divider()
 
-            // Selectable Visual Gesture Tiles
-            ScrollView {
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                    ForEach(model.triggersForCurrentCategory(), id: \.self) { t in
-                        triggerTile(t)
-                    }
+            // Selectable Visual Gesture Area (Interactive Trackpad Surface for Corners, Tile Grid for others)
+            if model.deviceKind == .trackpad && model.gestureCategory == .corner {
+                TrackpadCornerPickerView(
+                    selectedTrigger: model.trigger,
+                    requiredModifiers: model.requiredModifiers,
+                    systemPreferences: systemPreferences,
+                    cornerSize: cornerSize
+                ) { picked in
+                    model.selectTrigger(picked)
                 }
-                .padding(.vertical, 2)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                        ForEach(model.triggersForCurrentCategory(), id: \.self) { t in
+                            triggerTile(t)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
             }
 
             if showsModifierStrip {
