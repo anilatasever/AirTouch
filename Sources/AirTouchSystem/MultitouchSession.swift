@@ -6,14 +6,14 @@ import os
 
 public struct TriggerEventSummary: Sendable, Equatable {
     public let ruleName: String
-    public let trigger: GestureTrigger
+    public let trigger: GestureTrigger?
     public let action: Action
     public let latencyMilliseconds: Double
     public let timestamp: Date
 
     public init(
         ruleName: String,
-        trigger: GestureTrigger,
+        trigger: GestureTrigger? = nil,
         action: Action,
         latencyMilliseconds: Double,
         timestamp: Date = Date()
@@ -53,13 +53,13 @@ public enum PauseMode: Sendable, Equatable {
 }
 
 /// Coordinates CMultitouchBridge, PalmFilter, GestureEngine, ClickTap, FrontmostApp,
-/// DeviceMonitor, and ActionExecutor with strict QoS separation and zero idle polling.
+/// DeviceMonitor, Drag-to-Snap, GlobalHotkeyManager, and ActionExecutor with strict QoS separation,
+/// O(1) indexed rule resolution, zero hot-path allocations, and zero idle polling.
 public final class MultitouchSession: @unchecked Sendable {
     public typealias VisualizerCallback = @MainActor @Sendable (VisualizerSnapshot) -> Void
     public typealias TriggerCallback = @MainActor @Sendable (TriggerEventSummary) -> Void
     public typealias StateChangeCallback = @MainActor @Sendable () -> Void
 
-    // Dedicated high-priority serial queue for zero-allocation gesture recognition
     private let engineQueue = DispatchQueue(label: "com.local.airtouch.engine", qos: .userInteractive)
     private let configQueue = DispatchQueue(label: "com.local.airtouch.config", qos: .utility)
 
@@ -68,6 +68,31 @@ public final class MultitouchSession: @unchecked Sendable {
     private var deviceMonitor: DeviceMonitor?
     private var clickTap: ClickTapManager?
     private let actionExecutorBox: OSAllocatedUnfairLock<ActionExecutor?> = OSAllocatedUnfairLock(initialState: nil)
+
+    // MainActor-owned UI/OS coordinators (lazily created on MainActor so nonisolated init stays strict-concurrency clean)
+    @MainActor private var snapPreview: WindowSnapPreviewController?
+    @MainActor private var hotkeyManager: GlobalHotkeyManager?
+    @MainActor private var dragStartWindowKey: String?
+    @MainActor private var dragStartWindowOrigin: Rect2D?
+    @MainActor private var dragConfirmedWindowMove = false
+    @MainActor private var activeDragSnapTarget: DragSnapTarget?
+    @MainActor private var lastDragCheckTime: CFAbsoluteTime = 0
+
+    @MainActor
+    private func ensureSnapPreview() -> WindowSnapPreviewController {
+        if let existing = snapPreview { return existing }
+        let created = WindowSnapPreviewController()
+        snapPreview = created
+        return created
+    }
+
+    @MainActor
+    private func ensureHotkeyManager() -> GlobalHotkeyManager {
+        if let existing = hotkeyManager { return existing }
+        let created = GlobalHotkeyManager()
+        hotkeyManager = created
+        return created
+    }
 
     // Engine state mutated exclusively on `engineQueue`
     private var palmFilter = PalmFilter()
@@ -81,9 +106,13 @@ public final class MultitouchSession: @unchecked Sendable {
     private var minSeenY: Float = 0.5
     private var maxSeenY: Float = 0.5
 
-    // Thread-safe observable snapshot for UI (pure Sendable)
+    // Fast lock-free check so 120Hz touch loop skips visualizer lock acquisition when settings are closed
+    private let visualizerActiveFlag = OSAllocatedUnfairLock(initialState: false)
+
+    // Thread-safe observable snapshot for UI & O(1) ClickTap matching (pure Sendable)
     private struct SharedState: Sendable {
         var config: AirTouchConfig = .defaultConfig()
+        var cachedRuleMatcher: RuleMatcher = RuleMatcher(rules: [])
         var bridgeStatus: ATBridgeStatus = ATBridgeStatusIdle
         var clickTapStatus: ClickTapStatus = .stopped
         var devices: [AttachedDevice] = []
@@ -95,6 +124,7 @@ public final class MultitouchSession: @unchecked Sendable {
         var lastTrigger: TriggerEventSummary?
         var lastConfigSaveError: String?
         var secureInputActive: Bool = false
+        var activeHotkeyCount: Int = 0
     }
 
     private let shared = OSAllocatedUnfairLock(initialState: SharedState())
@@ -103,16 +133,18 @@ public final class MultitouchSession: @unchecked Sendable {
 
     public init() {
         let loaded = (try? ConfigStore.load()) ?? .defaultConfig()
-        self.currentConfig = loaded
-        self.palmFilter = PalmFilter(config: loaded.palmRejection)
-        self.gestureEngine = GestureEngine(sensitivity: loaded.sensitivity)
-        self.ruleMatcher = RuleMatcher(
+        let initialMatcher = RuleMatcher(
             rules: loaded.rules,
             excludedAppBundleIDs: Set(loaded.excludedAppBundleIDs),
             pauseInFullScreen: loaded.pauseInFullScreen
         )
+        self.currentConfig = loaded
+        self.palmFilter = PalmFilter(config: loaded.palmRejection)
+        self.gestureEngine = GestureEngine(sensitivity: loaded.sensitivity)
+        self.ruleMatcher = initialMatcher
         self.shared.withLock { st in
             st.config = loaded
+            st.cachedRuleMatcher = initialMatcher
             st.systemPrefs = self.systemPreferences
             st.secureInputActive = SecurityContextGuard.isSecureInputActive()
         }
@@ -127,6 +159,14 @@ public final class MultitouchSession: @unchecked Sendable {
                 maxMinorAxis: cfg.maxMinorAxis,
                 edgeExclusionWidth: cfg.edgeExclusionWidth
             )
+        )
+    }
+
+    private static func makeClickTapOptions(from config: AirTouchConfig) -> ClickTapOptions {
+        ClickTapOptions(
+            cornerSize: config.sensitivity.cornerSize,
+            dragToSnapEnabled: config.dragToSnapEnabled,
+            fnMiddleDragEnabled: config.fnMiddleDragEnabled
         )
     }
 
@@ -147,8 +187,21 @@ public final class MultitouchSession: @unchecked Sendable {
 
     /// Enables or disables live visualizer stream (only active while Visualizer tab is open).
     public func setVisualizerCallback(_ callback: VisualizerCallback?) {
+        let isActive = (callback != nil)
+        visualizerActiveFlag.withLock { $0 = isActive }
+        at_bridge_set_visualizer_active(isActive)
         shared.withLock { st in
             st.visualizerCallback = callback
+        }
+    }
+
+    public func resetVisualizerBounds() {
+        engineQueue.async { [weak self] in
+            guard let self else { return }
+            self.minSeenX = 0.5
+            self.maxSeenX = 0.5
+            self.minSeenY = 0.5
+            self.maxSeenY = 0.5
         }
     }
 
@@ -173,7 +226,9 @@ public final class MultitouchSession: @unchecked Sendable {
         handleBridgeStatus(status)
         refreshAttachedDevices()
 
+        let initialConfig = shared.withLock { $0.config }
         let tap = ClickTapManager(
+            options: Self.makeClickTapOptions(from: initialConfig),
             onPhysicalClick: { [weak self] deviceKind, deviceID in
                 guard let self else { return }
                 self.engineQueue.async {
@@ -187,13 +242,27 @@ public final class MultitouchSession: @unchecked Sendable {
             onStatusChange: { [weak self] tapStatus in
                 self?.shared.withLock { $0.clickTapStatus = tapStatus }
                 self?.notifyStateChange()
+            },
+            onDragStart: { [weak self] point in
+                Task { @MainActor [weak self] in
+                    self?.handleDragStart(at: point)
+                }
+            },
+            onDragMove: { [weak self] point in
+                Task { @MainActor [weak self] in
+                    self?.handleDragMove(at: point)
+                }
+            },
+            onDragEnd: { [weak self] point in
+                Task { @MainActor [weak self] in
+                    self?.handleDragEnd(at: point)
+                }
             }
         )
 
         let monitor = DeviceMonitor(
             onWillSleep: { [weak self] in
                 guard let self else { return }
-                // Suspend (not full stop) so C bridge preserves registered frame/status callbacks for wake reload!
                 at_bridge_suspend()
                 self.engineQueue.async { [weak self] in
                     self?.gestureEngine.reset()
@@ -202,6 +271,9 @@ public final class MultitouchSession: @unchecked Sendable {
                 let currentTap = self.clickTap
                 self.lifecycleLock.unlock()
                 currentTap?.stop()
+                Task { @MainActor [weak self] in
+                    self?.snapPreview?.hide()
+                }
             },
             onReloadNeeded: { [weak self] in
                 guard let self else { return }
@@ -216,6 +288,7 @@ public final class MultitouchSession: @unchecked Sendable {
                 currentTap?.start()
             }
         )
+
         lifecycleLock.lock()
         let oldTap = self.clickTap
         let oldMonitor = self.deviceMonitor
@@ -227,6 +300,10 @@ public final class MultitouchSession: @unchecked Sendable {
         oldTap?.stop()
         tap.start()
         monitor.start()
+
+        Task { @MainActor [weak self] in
+            self?.reconfigureHotkeys(using: initialConfig)
+        }
     }
 
     public func stop() {
@@ -246,10 +323,16 @@ public final class MultitouchSession: @unchecked Sendable {
         pauseWorkItem = nil
         pauseWorkLock.unlock()
 
+        Task { @MainActor [weak self] in
+            self?.hotkeyManager?.stop()
+            self?.snapPreview?.hide()
+        }
+
         shared.withLock { st in
             st.bridgeStatus = ATBridgeStatusIdle
             st.clickTapStatus = .stopped
             st.devices = []
+            st.activeHotkeyCount = 0
         }
     }
 
@@ -267,6 +350,10 @@ public final class MultitouchSession: @unchecked Sendable {
         let currentTap = clickTap
         lifecycleLock.unlock()
         currentTap?.start()
+        let cfg = shared.withLock { $0.config }
+        Task { @MainActor [weak self] in
+            self?.reconfigureHotkeys(using: cfg)
+        }
         notifyStateChange()
     }
 
@@ -301,6 +388,10 @@ public final class MultitouchSession: @unchecked Sendable {
         shared.withLock { $0.config }
     }
 
+    public func getLastExternalApp() -> FrontmostAppSnapshot? {
+        frontmostMonitor.lastExternalApp()
+    }
+
     public func updateConfig(_ newConfig: AirTouchConfig, persist: Bool = true) {
         do {
             try newConfig.validate()
@@ -308,18 +399,33 @@ public final class MultitouchSession: @unchecked Sendable {
             return
         }
 
-        shared.withLock { $0.config = newConfig }
+        let newMatcher = RuleMatcher(
+            rules: newConfig.rules,
+            excludedAppBundleIDs: Set(newConfig.excludedAppBundleIDs),
+            pauseInFullScreen: newConfig.pauseInFullScreen
+        )
+
+        shared.withLock { st in
+            st.config = newConfig
+            st.cachedRuleMatcher = newMatcher
+        }
         Self.syncBridgePalmFilter(newConfig.palmRejection)
+
+        lifecycleLock.lock()
+        let currentTap = clickTap
+        lifecycleLock.unlock()
+        currentTap?.updateOptions(Self.makeClickTapOptions(from: newConfig))
+
+        Task { @MainActor [weak self] in
+            self?.reconfigureHotkeys(using: newConfig)
+        }
+
         engineQueue.async { [weak self] in
             guard let self else { return }
             self.currentConfig = newConfig
             self.palmFilter = PalmFilter(config: newConfig.palmRejection)
             self.gestureEngine.sensitivity = newConfig.sensitivity
-            self.ruleMatcher = RuleMatcher(
-                rules: newConfig.rules,
-                excludedAppBundleIDs: Set(newConfig.excludedAppBundleIDs),
-                pauseInFullScreen: newConfig.pauseInFullScreen
-            )
+            self.ruleMatcher = newMatcher
         }
         if persist {
             configQueue.async { [weak self] in
@@ -363,6 +469,9 @@ public final class MultitouchSession: @unchecked Sendable {
             engineQueue.async { [weak self] in
                 self?.gestureEngine.reset()
             }
+            Task { @MainActor [weak self] in
+                self?.snapPreview?.hide()
+            }
         }
         notifyStateChange()
     }
@@ -391,6 +500,10 @@ public final class MultitouchSession: @unchecked Sendable {
         shared.withLock { $0.lastTrigger }
     }
 
+    public func getActiveHotkeyCount() -> Int {
+        shared.withLock { $0.activeHotkeyCount }
+    }
+
     public func consumeConfigSaveError() -> String? {
         shared.withLock { st in
             let err = st.lastConfigSaveError
@@ -416,6 +529,181 @@ public final class MultitouchSession: @unchecked Sendable {
         }
     }
 
+    // MARK: - Carbon Window Hotkeys (Non-Keylogging)
+
+    @MainActor
+    private func reconfigureHotkeys(using config: AirTouchConfig) {
+        let manager = ensureHotkeyManager()
+        manager.configure(
+            enabled: config.windowHotkeysEnabled,
+            bindings: config.windowHotkeys
+        ) { [weak self] action in
+            self?.handleWindowHotkeyTriggered(action)
+        }
+        let count = manager.activeCount
+        shared.withLock { $0.activeHotkeyCount = count }
+        notifyStateChange()
+    }
+
+    @MainActor
+    private func handleWindowHotkeyTriggered(_ action: WindowAction) {
+        let recognizedAt = CFAbsoluteTimeGetCurrent()
+        let (cfg, pauseMode, triggerCb) = shared.withLock { ($0.config, $0.pauseMode, $0.triggerCallback) }
+        guard !pauseMode.isPaused else { return }
+
+        let appSnap = frontmostMonitor.currentSnapshot()
+        let secActive = SecurityContextGuard.isSecureInputActive()
+        updateSecureInputIndicator(secActive)
+        guard !secActive && !SecurityContextGuard.isProtectedSecurityApp(appSnap.bundleID) else { return }
+        if cfg.pauseInFullScreen && frontmostMonitor.cachedFullScreenState() { return }
+        if let bid = appSnap.bundleID, cfg.excludedAppBundleIDs.contains(bid) { return }
+
+        let executor = actionExecutorBox.withLock { $0 }
+        let executed = executor?.execute(
+            .window(action),
+            windowGap: cfg.sensitivity.windowGap,
+            repeatedSnapCycling: cfg.repeatedSnapCyclingEnabled
+        ) ?? false
+        guard executed else { return }
+
+        let latencyMs = max(0.0, (CFAbsoluteTimeGetCurrent() - recognizedAt) * 1000.0)
+        if cfg.hapticFeedbackEnabled {
+            HapticFeedback.performTriggerPulse(strength: cfg.hapticStrength)
+        }
+        let summary = TriggerEventSummary(
+            ruleName: action.rawValue,
+            trigger: nil,
+            action: .window(action),
+            latencyMilliseconds: latencyMs
+        )
+        shared.withLock { $0.lastTrigger = summary }
+        triggerCb?(summary)
+    }
+
+    // MARK: - Drag-to-Snap Coordinator (MainActor, Zero Blocking on ClickTap Thread)
+
+    @MainActor
+    private func handleDragStart(at location: CGPoint) {
+        dragStartWindowKey = nil
+        dragStartWindowOrigin = nil
+        dragConfirmedWindowMove = false
+        activeDragSnapTarget = nil
+        lastDragCheckTime = 0
+        snapPreview?.hide()
+
+        let (cfg, pauseMode) = shared.withLock { ($0.config, $0.pauseMode) }
+        guard cfg.dragToSnapEnabled, !pauseMode.isPaused else { return }
+        guard !SecurityContextGuard.isSecureInputActive() else { return }
+
+        let executor = actionExecutorBox.withLock { $0 }
+        if let info = executor?.windowManager.focusedExternalWindowRect() {
+            // Only consider window-drag candidates if pointer started inside the window frame
+            if info.rect.containsPoint(x: location.x, y: location.y) {
+                dragStartWindowKey = info.key
+                dragStartWindowOrigin = info.rect
+            }
+        }
+    }
+
+    @MainActor
+    private func handleDragMove(at location: CGPoint) {
+        guard let startKey = dragStartWindowKey, let startRect = dragStartWindowOrigin else { return }
+
+        let now = CFAbsoluteTimeGetCurrent()
+        if (now - lastDragCheckTime) < 0.032 { // ~30Hz throttle for zero CPU spike during dragging
+            return
+        }
+        lastDragCheckTime = now
+
+        let (cfg, pauseMode) = shared.withLock { ($0.config, $0.pauseMode) }
+        guard cfg.dragToSnapEnabled, !pauseMode.isPaused,
+              !SecurityContextGuard.isSecureInputActive() else {
+            snapPreview?.hide()
+            activeDragSnapTarget = nil
+            return
+        }
+
+        let executor = actionExecutorBox.withLock { $0 }
+        guard let wm = executor?.windowManager else { return }
+
+        let screens = wm.currentScreenDescriptors()
+        guard let target = WindowGeometry.dragSnapTarget(
+            cursorAXPointX: location.x,
+            y: location.y,
+            screens: screens,
+            gap: cfg.sensitivity.windowGap
+        ) else {
+            if activeDragSnapTarget != nil {
+                activeDragSnapTarget = nil
+                snapPreview?.hide()
+            }
+            return
+        }
+
+        // Verify the focused window actually moved (proves window drag vs text selection / icon drag!)
+        if !dragConfirmedWindowMove {
+            guard let current = wm.focusedExternalWindowRect(),
+                  current.key == startKey else {
+                return
+            }
+            let dx = abs(current.rect.x - startRect.x)
+            let dy = abs(current.rect.y - startRect.y)
+            let dw = abs(current.rect.width - startRect.width)
+            let dh = abs(current.rect.height - startRect.height)
+            // Must be moving (not resizing)
+            if (dx > 8.0 || dy > 8.0) && dw < 2.0 && dh < 2.0 {
+                dragConfirmedWindowMove = true
+            } else {
+                return
+            }
+        }
+
+        if activeDragSnapTarget != target {
+            activeDragSnapTarget = target
+            ensureSnapPreview().show(axRect: target.previewAXRect, screens: screens)
+        }
+    }
+
+    @MainActor
+    private func handleDragEnd(at _: CGPoint) {
+        let pending = activeDragSnapTarget
+        let confirmed = dragConfirmedWindowMove
+        dragStartWindowKey = nil
+        dragStartWindowOrigin = nil
+        dragConfirmedWindowMove = false
+        activeDragSnapTarget = nil
+        snapPreview?.hide()
+
+        guard confirmed, let target = pending else { return }
+        let (cfg, pauseMode, triggerCb) = shared.withLock { ($0.config, $0.pauseMode, $0.triggerCallback) }
+        guard cfg.dragToSnapEnabled, !pauseMode.isPaused else { return }
+
+        let recognizedAt = CFAbsoluteTimeGetCurrent()
+        let executor = actionExecutorBox.withLock { $0 }
+        // Delay 15ms so macOS WindowServer finishes ending the drag gesture before AX resize lands
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.015) { [weak self] in
+            guard let self else { return }
+            let executed = executor?.execute(
+                .window(target.action),
+                windowGap: cfg.sensitivity.windowGap,
+                repeatedSnapCycling: false
+            ) ?? false
+            guard executed else { return }
+            let latencyMs = max(0.0, (CFAbsoluteTimeGetCurrent() - recognizedAt) * 1000.0)
+            if cfg.hapticFeedbackEnabled {
+                HapticFeedback.performTriggerPulse(strength: cfg.hapticStrength)
+            }
+            let summary = TriggerEventSummary(
+                ruleName: target.action.rawValue,
+                trigger: nil,
+                action: .window(target.action),
+                latencyMilliseconds: latencyMs
+            )
+            self.shared.withLock { $0.lastTrigger = summary }
+            triggerCb?(summary)
+        }
+    }
+
     // MARK: - Hot Path Processing
 
     private func enqueueRawFrame(_ raw: ATRawFrame) {
@@ -426,6 +714,12 @@ public final class MultitouchSession: @unchecked Sendable {
 
     private func processOnEngineQueue(_ raw: ATRawFrame) {
         let frame = TouchFrame(rawFrame: raw)
+        let visActive = visualizerActiveFlag.withLock { $0 }
+
+        // Fast idle short-circuit: zero CGEventSource or lock overhead when idle with 0 touches and Visualizer closed
+        if frame.activeCount == 0 && !gestureEngine.hasActiveSession && !visActive {
+            return
+        }
 
         // Synchronous lock-free check against ClickTap timestamp so rapid click+lift never races across queues
         if at_bridge_seconds_since_last_click() < 0.16 {
@@ -435,13 +729,17 @@ public final class MultitouchSession: @unchecked Sendable {
             }
         }
 
-        // Read seconds since last keyboard press WITHOUT tapping keyboard or requesting Input Monitoring
-        let secondsSinceKeyDown = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
+        // Query typing guard ONLY when enabled & active (zero keyboard tap, zero Input Monitoring)
+        let secondsSinceKeyDown: Double?
+        if palmFilter.config.enabled && palmFilter.config.typingGuardSeconds > 0 {
+            secondsSinceKeyDown = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
+        } else {
+            secondsSinceKeyDown = nil
+        }
         let filtered = palmFilter.filter(frame: frame, secondsSinceLastKeyDown: secondsSinceKeyDown)
 
         // Update live visualizer ONLY when Settings Visualizer window is open (zero cost when closed)
-        let visCallback = shared.withLock { $0.visualizerCallback }
-        if let visCallback {
+        if visActive, let visCallback = shared.withLock({ $0.visualizerCallback }) {
             for i in 0..<frame.touches.count where frame.touches[i].phase.isActive {
                 let pt = frame.touches[i]
                 if pt.x < minSeenX { minSeenX = pt.x }
@@ -472,18 +770,17 @@ public final class MultitouchSession: @unchecked Sendable {
 
         let recognizeWallClock = CFAbsoluteTimeGetCurrent()
         let appSnap = frontmostMonitor.currentSnapshot()
-        // Never fire gestures while Secure Event Input is active or a macOS security/auth UI is frontmost
         let secActive = SecurityContextGuard.isSecureInputActive()
         updateSecureInputIndicator(secActive)
         guard !secActive && !SecurityContextGuard.isProtectedSecurityApp(appSnap.bundleID) else {
             return
         }
 
+        // Use cached fullscreen state for <2ms latency, then refresh asynchronously in background
         let isFS: Bool
         if ruleMatcher.pauseInFullScreen {
-            let detectedFS = FrontmostAppMonitor.isFrontmostAppFullScreen(pid: appSnap.processID)
-            frontmostMonitor.updateCachedFullScreen(detectedFS)
-            isFS = detectedFS
+            isFS = frontmostMonitor.cachedFullScreenState()
+            frontmostMonitor.refreshFullScreenAsync(for: appSnap.processID)
         } else {
             isFS = false
         }
@@ -502,10 +799,12 @@ public final class MultitouchSession: @unchecked Sendable {
         dispatchMatchedRule(matchedRule, recognizedAt: recognizeWallClock)
     }
 
-    /// Synchronous decision for ClickTap (runs on ClickTap RunLoop thread) to know whether to suppress mouseDown.
-    /// Never performs blocking AX/WindowServer IPC on the event tap thread (uses cached fullscreen state).
+    /// Synchronous O(1) zero-allocation decision for ClickTap (runs on ClickTap RunLoop thread).
+    /// Never performs blocking AX/WindowServer IPC on the event tap thread.
     private func handlePhysicalClickTriggerSync(_ trigger: GestureTrigger) -> Bool {
-        let (cfg, prefs, pauseMode) = shared.withLock { ($0.config, $0.systemPrefs, $0.pauseMode) }
+        let (matcher, prefs, pauseMode) = shared.withLock {
+            ($0.cachedRuleMatcher, $0.systemPrefs, $0.pauseMode)
+        }
         guard !pauseMode.isPaused else { return false }
 
         let appSnap = frontmostMonitor.currentSnapshot()
@@ -515,16 +814,11 @@ public final class MultitouchSession: @unchecked Sendable {
             return false
         }
 
-        let isFS = cfg.pauseInFullScreen ? frontmostMonitor.cachedFullScreenState() : false
-        if cfg.pauseInFullScreen {
+        let isFS = matcher.pauseInFullScreen ? frontmostMonitor.cachedFullScreenState() : false
+        if matcher.pauseInFullScreen {
             frontmostMonitor.refreshFullScreenAsync(for: appSnap.processID)
         }
 
-        let matcher = RuleMatcher(
-            rules: cfg.rules,
-            excludedAppBundleIDs: Set(cfg.excludedAppBundleIDs),
-            pauseInFullScreen: cfg.pauseInFullScreen
-        )
         guard let rule = matcher.match(
             trigger: trigger,
             frontmostBundleID: appSnap.bundleID,
@@ -545,12 +839,16 @@ public final class MultitouchSession: @unchecked Sendable {
         let executor = actionExecutorBox.withLock { $0 }
 
         Task { @MainActor in
-            let executed = executor?.execute(rule.action, windowGap: cfg.sensitivity.windowGap) ?? false
+            let executed = executor?.execute(
+                rule.action,
+                windowGap: cfg.sensitivity.windowGap,
+                repeatedSnapCycling: cfg.repeatedSnapCyclingEnabled
+            ) ?? false
             guard executed else { return }
 
             let latencyMs = max(0.0, (CFAbsoluteTimeGetCurrent() - recognizedAt) * 1000.0)
             if cfg.hapticFeedbackEnabled {
-                HapticFeedback.performTriggerPulse()
+                HapticFeedback.performTriggerPulse(strength: cfg.hapticStrength)
             }
 
             let summary = TriggerEventSummary(

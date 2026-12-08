@@ -27,6 +27,13 @@ public struct Rect2D: Sendable, Equatable, Codable {
         let iy = max(0.0, min(maxY, other.maxY) - max(y, other.y))
         return ix * iy
     }
+
+    public func isApproximatelyEqual(to other: Rect2D, tolerance: Double = 6.0) -> Bool {
+        abs(x - other.x) <= tolerance &&
+        abs(y - other.y) <= tolerance &&
+        abs(width - other.width) <= tolerance &&
+        abs(height - other.height) <= tolerance
+    }
 }
 
 public struct ScreenDescriptor: Sendable, Equatable {
@@ -47,6 +54,16 @@ public struct ScreenDescriptor: Sendable, Equatable {
         self.fullFrameAppKit = fullFrameAppKit
         self.visibleFrameAppKit = visibleFrameAppKit
         self.isPrimary = isPrimary
+    }
+}
+
+public struct DragSnapTarget: Sendable, Equatable {
+    public let action: WindowAction
+    public let previewAXRect: Rect2D
+
+    public init(action: WindowAction, previewAXRect: Rect2D) {
+        self.action = action
+        self.previewAXRect = previewAXRect
     }
 }
 
@@ -107,6 +124,99 @@ public enum WindowGeometry {
             }
         }
         return bestIndex
+    }
+
+    /// Rectangle-style repeated snap cycling:
+    /// Pressing Left Half repeatedly cycles Left Half -> Left Two-Thirds -> Left Third -> Left Half.
+    public static func cycledAction(
+        for action: WindowAction,
+        currentWindowAXRect: Rect2D,
+        screens: [ScreenDescriptor],
+        gap: Double = 0.0
+    ) -> WindowAction {
+        let cycle: [WindowAction]
+        switch action {
+        case .leftHalf:
+            cycle = [.leftHalf, .leftTwoThirds, .leftThird]
+        case .rightHalf:
+            cycle = [.rightHalf, .rightTwoThirds, .rightThird]
+        case .center:
+            cycle = [.center, .centerHalf, .centerTwoThirds]
+        case .maximize:
+            cycle = [.maximize, .almostMaximize]
+        default:
+            return action
+        }
+
+        for (idx, candidate) in cycle.enumerated() {
+            if let rect = targetAXRect(for: candidate, currentWindowAXRect: currentWindowAXRect, screens: screens, gap: gap),
+               currentWindowAXRect.isApproximatelyEqual(to: rect, tolerance: 8.0) {
+                return cycle[(idx + 1) % cycle.count]
+            }
+        }
+        return action
+    }
+
+    /// Detects drag-to-edge/corner snap target for a Quartz/AX cursor coordinate.
+    public static func dragSnapTarget(
+        cursorAXPointX px: Double,
+        y py: Double,
+        screens: [ScreenDescriptor],
+        gap: Double = 0.0,
+        edgeThreshold: Double = 14.0,
+        cornerThreshold: Double = 42.0
+    ) -> DragSnapTarget? {
+        guard px.isFinite, py.isFinite, !screens.isEmpty else { return nil }
+        let pHeight = primaryHeight(in: screens)
+
+        var matchedScreenIdx: Int?
+        for (idx, screen) in screens.enumerated() {
+            let fullAX = appKitToAX(screen.fullFrameAppKit, primaryScreenHeight: pHeight)
+            if fullAX.containsPoint(x: px, y: py) {
+                matchedScreenIdx = idx
+                break
+            }
+        }
+        guard let idx = matchedScreenIdx else { return nil }
+        let vis = appKitToAX(screens[idx].visibleFrameAppKit, primaryScreenHeight: pHeight)
+
+        let nearLeft = px <= vis.x + edgeThreshold
+        let nearRight = px >= vis.maxX - edgeThreshold
+        let nearTop = py <= vis.y + edgeThreshold
+        let nearBottom = py >= vis.maxY - edgeThreshold
+
+        let inCornerLeft = px <= vis.x + cornerThreshold
+        let inCornerRight = px >= vis.maxX - cornerThreshold
+        let inCornerTop = py <= vis.y + cornerThreshold
+        let inCornerBottom = py >= vis.maxY - cornerThreshold
+
+        let snapAction: WindowAction?
+        if (nearLeft || nearTop) && inCornerLeft && inCornerTop {
+            snapAction = .topLeftQuarter
+        } else if (nearRight || nearTop) && inCornerRight && inCornerTop {
+            snapAction = .topRightQuarter
+        } else if (nearLeft || nearBottom) && inCornerLeft && inCornerBottom {
+            snapAction = .bottomLeftQuarter
+        } else if (nearRight || nearBottom) && inCornerRight && inCornerBottom {
+            snapAction = .bottomRightQuarter
+        } else if nearTop {
+            snapAction = .maximize
+        } else if nearLeft {
+            snapAction = .leftHalf
+        } else if nearRight {
+            snapAction = .rightHalf
+        } else if nearBottom {
+            snapAction = .bottomHalf
+        } else {
+            snapAction = nil
+        }
+
+        guard let action = snapAction else { return nil }
+        let probeWindow = Rect2D(x: vis.x + 10, y: vis.y + 10, width: min(600, vis.width), height: min(400, vis.height))
+        guard let targetRect = targetAXRect(for: action, currentWindowAXRect: probeWindow, screens: screens, gap: gap) else {
+            return nil
+        }
+        return DragSnapTarget(action: action, previewAXRect: targetRect)
     }
 
     /// Computes the target Accessibility rect for a snap/display window action.
@@ -175,6 +285,25 @@ public enum WindowGeometry {
         case .rightTwoThirds:
             return Rect2D(x: innerX + thirdW + clampedGap, y: innerY, width: thirdW * 2.0 + clampedGap, height: innerH)
 
+        case .centerHalf:
+            return Rect2D(x: innerX + (innerW - halfW) / 2.0, y: innerY, width: halfW, height: innerH)
+        case .centerTwoThirds:
+            let w = thirdW * 2.0 + clampedGap
+            return Rect2D(x: innerX + (innerW - w) / 2.0, y: innerY, width: w, height: innerH)
+
+        case .topLeftSixth:
+            return Rect2D(x: innerX, y: innerY, width: thirdW, height: halfH)
+        case .topCenterSixth:
+            return Rect2D(x: innerX + thirdW + clampedGap, y: innerY, width: thirdW, height: halfH)
+        case .topRightSixth:
+            return Rect2D(x: innerX + (thirdW + clampedGap) * 2.0, y: innerY, width: thirdW, height: halfH)
+        case .bottomLeftSixth:
+            return Rect2D(x: innerX, y: innerY + halfH + clampedGap, width: thirdW, height: halfH)
+        case .bottomCenterSixth:
+            return Rect2D(x: innerX + thirdW + clampedGap, y: innerY + halfH + clampedGap, width: thirdW, height: halfH)
+        case .bottomRightSixth:
+            return Rect2D(x: innerX + (thirdW + clampedGap) * 2.0, y: innerY + halfH + clampedGap, width: thirdW, height: halfH)
+
         case .maximize:
             return Rect2D(x: innerX, y: innerY, width: innerW, height: innerH)
 
@@ -188,6 +317,16 @@ public enum WindowGeometry {
                 height: h
             )
 
+        case .maximizeHeight:
+            let w = min(currentWindowAXRect.width, innerW)
+            let clampedX = min(max(currentWindowAXRect.x, innerX), innerX + innerW - w)
+            return Rect2D(x: clampedX, y: innerY, width: w, height: innerH)
+
+        case .maximizeWidth:
+            let h = min(currentWindowAXRect.height, innerH)
+            let clampedY = min(max(currentWindowAXRect.y, innerY), innerY + innerH - h)
+            return Rect2D(x: innerX, y: clampedY, width: innerW, height: h)
+
         case .center:
             let w = min(currentWindowAXRect.width, innerW)
             let h = min(currentWindowAXRect.height, innerH)
@@ -197,6 +336,30 @@ public enum WindowGeometry {
                 width: w,
                 height: h
             )
+
+        case .makeLarger:
+            let stepW = max(48.0, innerW * 0.08)
+            let stepH = max(36.0, innerH * 0.08)
+            let newW = min(innerW, currentWindowAXRect.width + stepW)
+            let newH = min(innerH, currentWindowAXRect.height + stepH)
+            let rawX = currentWindowAXRect.centerX - newW / 2.0
+            let rawY = currentWindowAXRect.centerY - newH / 2.0
+            let clampedX = min(max(rawX, innerX), innerX + innerW - newW)
+            let clampedY = min(max(rawY, innerY), innerY + innerH - newH)
+            return Rect2D(x: clampedX, y: clampedY, width: newW, height: newH)
+
+        case .makeSmaller:
+            let stepW = max(48.0, innerW * 0.08)
+            let stepH = max(36.0, innerH * 0.08)
+            let minW = min(innerW, 280.0)
+            let minH = min(innerH, 200.0)
+            let newW = max(minW, currentWindowAXRect.width - stepW)
+            let newH = max(minH, currentWindowAXRect.height - stepH)
+            let rawX = currentWindowAXRect.centerX - newW / 2.0
+            let rawY = currentWindowAXRect.centerY - newH / 2.0
+            let clampedX = min(max(rawX, innerX), innerX + innerW - newW)
+            let clampedY = min(max(rawY, innerY), innerY + innerH - newH)
+            return Rect2D(x: clampedX, y: clampedY, width: newW, height: newH)
 
         case .nextDisplay, .previousDisplay:
             guard screens.count > 1 else { return nil }
@@ -208,7 +371,6 @@ public enum WindowGeometry {
             let dstInnerW = max(100.0, dst.width - clampedGap * 2.0)
             let dstInnerH = max(100.0, dst.height - clampedGap * 2.0)
 
-            // Preserve proportional position & clamp size into destination display
             let relX = vis.width > 0 ? (currentWindowAXRect.x - vis.x) / vis.width : 0
             let relY = vis.height > 0 ? (currentWindowAXRect.y - vis.y) / vis.height : 0
             let newW = min(currentWindowAXRect.width, dstInnerW)

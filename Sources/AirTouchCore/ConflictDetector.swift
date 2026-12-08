@@ -15,6 +15,7 @@ public struct SystemTrackpadPreferences: Sendable, Equatable {
     public var twoFingerPinch: Bool
     public var magicMouseHorizSwipe: Bool
     public var magicMouseDoubleTap: Bool
+    public var trackpadRotate: Bool
 
     public static let allFree = SystemTrackpadPreferences(
         tapToClick: false,
@@ -30,7 +31,8 @@ public struct SystemTrackpadPreferences: Sendable, Equatable {
         fiveFingerPinch: false,
         twoFingerPinch: false,
         magicMouseHorizSwipe: false,
-        magicMouseDoubleTap: false
+        magicMouseDoubleTap: false,
+        trackpadRotate: false
     )
 
     public init(
@@ -47,7 +49,8 @@ public struct SystemTrackpadPreferences: Sendable, Equatable {
         fiveFingerPinch: Bool,
         twoFingerPinch: Bool,
         magicMouseHorizSwipe: Bool,
-        magicMouseDoubleTap: Bool
+        magicMouseDoubleTap: Bool,
+        trackpadRotate: Bool = false
     ) {
         self.tapToClick = tapToClick
         self.twoFingerRightClick = twoFingerRightClick
@@ -63,6 +66,7 @@ public struct SystemTrackpadPreferences: Sendable, Equatable {
         self.twoFingerPinch = twoFingerPinch
         self.magicMouseHorizSwipe = magicMouseHorizSwipe
         self.magicMouseDoubleTap = magicMouseDoubleTap
+        self.trackpadRotate = trackpadRotate
     }
 
     /// Reads current macOS trackpad and Magic Mouse preferences (read-only, no extra permissions).
@@ -95,7 +99,8 @@ public struct SystemTrackpadPreferences: Sendable, Equatable {
             fiveFingerPinch: intVal("TrackpadFiveFingerPinchGesture", in: tp, fallback: btTp) != 0,
             twoFingerPinch: intVal("TrackpadPinch", in: tp, fallback: btTp) != 0,
             magicMouseHorizSwipe: intVal("MouseTwoFingerHorizSwipeGesture", in: mm) != 0,
-            magicMouseDoubleTap: intVal("MouseTwoFingerDoubleTapGesture", in: mm) != 0
+            magicMouseDoubleTap: intVal("MouseTwoFingerDoubleTapGesture", in: mm) != 0,
+            trackpadRotate: intVal("TrackpadRotate", in: tp, fallback: btTp) != 0
         )
     }
 }
@@ -166,6 +171,12 @@ public enum ConflictDetector {
             }
             return .none
 
+        case .trackpadRotate(let fingers, _):
+            if fingers == 2 && preferences.trackpadRotate {
+                return ConflictInfo(severity: .locked, reasonKey: "conflict.twoFingerRotate")
+            }
+            return .none
+
         case .trackpadCornerTap(_, let fingers):
             if fingers == 1 && preferences.tapToClick {
                 return ConflictInfo(severity: .warning, reasonKey: "conflict.cornerTapWithTapToClick")
@@ -178,8 +189,10 @@ public enum ConflictDetector {
             }
             return .none
 
-        case .trackpadClick, .trackpadTipTap, .trackpadHold,
-             .magicMouseTap, .magicMouseMiddleTap, .magicMouseTipTap:
+        case .trackpadClick, .trackpadTipTap, .trackpadHold, .trackpadCornerClick,
+             .magicMouseTap, .magicMouseMiddleTap, .magicMouseClick, .magicMouseMiddleClick,
+             .magicMouseTipTap, .magicMouseThreeFingerSwipe,
+             .mouseButton, .modifierClick:
             return .none
         }
     }

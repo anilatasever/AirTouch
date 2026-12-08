@@ -1,9 +1,10 @@
 import AirTouchCore
+import AppKit
 import Foundation
 
+@MainActor
 enum L10n {
     private static let resourceBundle: Bundle = {
-        // When packaged inside AirTouch.app, tr.lproj/en.lproj live directly in Bundle.main/Contents/Resources.
         if Bundle.main.path(forResource: "Localizable", ofType: "strings") != nil {
             return Bundle.main
         }
@@ -30,8 +31,20 @@ enum L10n {
         tr("pinch.\(pinch.rawValue)")
     }
 
+    static func label(for rotate: RotateDirection) -> String {
+        tr("rotate.\(rotate.rawValue)")
+    }
+
     static func label(for corner: CornerRegion) -> String {
         tr("corner.\(corner.rawValue)")
+    }
+
+    static func label(for modifier: ClickModifier) -> String {
+        tr("mod.\(modifier.rawValue)")
+    }
+
+    static func label(for device: DeviceKind) -> String {
+        tr("editor.device.\(device.rawValue)")
     }
 
     static func label(for trigger: GestureTrigger) -> String {
@@ -44,20 +57,48 @@ enum L10n {
             return format("trigger.trackpadTipTap", r, label(for: side))
         case .trackpadPinch(let f, let dir):
             return format("trigger.trackpadPinch", f, label(for: dir))
+        case .trackpadRotate(let f, let dir):
+            return format("trigger.trackpadRotate", f, label(for: dir))
         case .trackpadHold(let f):
             return format("trigger.trackpadHold", f)
         case .trackpadSwipe(let f, let dir):
             return format("trigger.trackpadSwipe", f, label(for: dir))
         case .trackpadCornerTap(let corner, let f):
             return format("trigger.trackpadCornerTap", label(for: corner), f)
+        case .trackpadCornerClick(let corner):
+            return format("trigger.trackpadCornerClick", label(for: corner))
         case .magicMouseTap(let f):
             return format("trigger.magicMouseTap", f)
         case .magicMouseMiddleTap:
             return tr("trigger.magicMouseMiddleTap")
+        case .magicMouseClick(let f):
+            return format("trigger.magicMouseClick", f)
+        case .magicMouseMiddleClick:
+            return tr("trigger.magicMouseMiddleClick")
         case .magicMouseTipTap(let side):
             return format("trigger.magicMouseTipTap", label(for: side))
         case .magicMouseSwipe(let dir):
             return format("trigger.magicMouseSwipe", label(for: dir))
+        case .magicMouseThreeFingerSwipe(let dir):
+            return format("trigger.magicMouseThreeFingerSwipe", label(for: dir))
+        case .mouseButton(let btn):
+            return format("trigger.mouseButton", btn)
+        case .modifierClick(let mod):
+            return format("trigger.modifierClick", label(for: mod))
+        }
+    }
+
+    static func symbolName(for trigger: GestureTrigger) -> String {
+        switch trigger.category {
+        case .tap: return "hand.tap.fill"
+        case .click: return "cursorarrow.click.2"
+        case .tipTap: return "hand.point.up.braille.fill"
+        case .swipe: return "arrow.left.arrow.right"
+        case .pinch: return "arrow.up.left.and.arrow.down.right"
+        case .rotate: return "arrow.triangle.2.circlepath"
+        case .hold: return "hand.raised.fingers.spread.fill"
+        case .corner: return "viewfinder"
+        case .mouseButton: return "computermouse.fill"
         }
     }
 
@@ -76,11 +117,14 @@ enum L10n {
         case .window(let w):
             return tr("action.window.\(w.rawValue)")
         case .launchApp(let bid):
-            return "App: \(bid)"
+            return AppLookup.displayName(forBundleID: bid)
         case .openURL(let url):
             return "URL: \(url)"
         case .runShortcut(let name):
             return "Shortcut: \(name)"
+        case .typeText(let text):
+            let preview = text.count <= 28 ? text : String(text.prefix(27)) + "…"
+            return "\"\(preview)\""
         }
     }
 
@@ -94,6 +138,8 @@ enum L10n {
             } else {
                 raw = "URL"
             }
+        case .typeText:
+            raw = tr("editor.cat.typeText")
         default:
             raw = label(for: action)
         }
@@ -105,7 +151,7 @@ enum L10n {
 
     static func symbolName(for action: Action) -> String {
         switch action {
-        case .mouseClick: return "computermouse"
+        case .mouseClick: return "computermouse.fill"
         case .keyboardShortcut: return "keyboard"
         case .media(let m):
             switch m {
@@ -114,17 +160,102 @@ enum L10n {
             case .mute: return "speaker.slash.fill"
             case .brightnessUp: return "sun.max.fill"
             case .brightnessDown: return "sun.min.fill"
+            case .keyboardBrightnessUp: return "light.max"
+            case .keyboardBrightnessDown: return "light.min"
             case .playPause: return "playpause.fill"
             case .nextTrack: return "forward.fill"
             case .previousTrack: return "backward.fill"
             }
-        case .desktop: return "macwindow.on.rectangle"
-        case .browser: return "safari"
-        case .window: return "rectangle.split.2x1"
+        case .desktop(let d):
+            switch d {
+            case .missionControl: return "rectangle.3.group"
+            case .appExpose: return "macwindow.on.rectangle"
+            case .showDesktop: return "menubar.dock.rectangle"
+            case .launchpad: return "square.grid.3x3.fill"
+            case .moveLeftSpace: return "arrow.left.square.fill"
+            case .moveRightSpace: return "arrow.right.square.fill"
+            case .spotlight: return "magnifyingglass"
+            case .notificationCenter: return "bell.badge.fill"
+            case .screenshotSelection, .screenshotFull: return "camera.viewfinder"
+            case .emojiPicker: return "face.smiling"
+            case .toggleDock: return "dock.rectangle"
+            case .lockScreen: return "lock.fill"
+            case .hideFrontApp: return "eye.slash.fill"
+            case .quitFrontApp: return "xmark.octagon.fill"
+            }
+        case .browser: return "safari.fill"
+        case .window: return "macwindow"
         case .launchApp: return "app.badge"
         case .openURL: return "link"
         case .runShortcut: return "bolt.fill"
+        case .typeText: return "text.cursor"
         }
+    }
+}
+
+/// Lightweight cached lookup for macOS app icons & localized names (bounded to avoid unbounded RAM).
+@MainActor
+enum AppLookup {
+    private static var iconCache: [String: NSImage] = [:]
+    private static var nameCache: [String: String] = [:]
+
+    static func displayName(forBundleID bundleID: String) -> String {
+        if let cached = nameCache[bundleID] { return cached }
+        let name: String
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+            name = url.deletingPathExtension().lastPathComponent
+        } else {
+            name = bundleID.split(separator: ".").last.map(String.init) ?? bundleID
+        }
+        if nameCache.count >= 64 { nameCache.removeAll() }
+        nameCache[bundleID] = name
+        return name
+    }
+
+    static func icon(forBundleID bundleID: String) -> NSImage? {
+        if let cached = iconCache[bundleID] { return cached }
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
+            return nil
+        }
+        let img = NSWorkspace.shared.icon(forFile: url.path)
+        img.size = NSSize(width: 20, height: 20)
+        if iconCache.count >= 64 { iconCache.removeAll() }
+        iconCache[bundleID] = img
+        return img
+    }
+
+    static func pickApplicationBundleID() -> String? {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.resolvesAliases = false
+        guard panel.runModal() == .OK,
+              let url = panel.url,
+              let bundle = Bundle(url: url),
+              let bid = bundle.bundleIdentifier,
+              let safe = Action.validatedBundleID(bid) else {
+            return nil
+        }
+        return safe
+    }
+
+    static func runningRegularApps() -> [(bundleID: String, name: String)] {
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        var seen = Set<String>()
+        var result: [(String, String)] = []
+        for app in NSWorkspace.shared.runningApplications
+        where app.activationPolicy == .regular && app.processIdentifier != myPID {
+            guard let bid = app.bundleIdentifier,
+                  let valid = Action.validatedBundleID(bid),
+                  seen.insert(valid).inserted else {
+                continue
+            }
+            result.append((valid, app.localizedName ?? displayName(forBundleID: valid)))
+        }
+        return result.sorted { $0.1.localizedCaseInsensitiveCompare($1.1) == .orderedAscending }
     }
 }
 

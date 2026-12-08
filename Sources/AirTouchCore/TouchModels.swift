@@ -4,6 +4,7 @@ import Foundation
 public enum DeviceKind: String, Codable, Sendable, CaseIterable, Hashable {
     case trackpad
     case magicMouse
+    case mouse
 
     public static func classify(
         isBuiltIn: Bool,

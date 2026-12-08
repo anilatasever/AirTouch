@@ -24,6 +24,10 @@ public enum MouseClickKind: String, Codable, Sendable, CaseIterable, Hashable {
     case right
     case left
     case doubleLeft
+    case tripleLeft
+    case commandLeft
+    case backButton
+    case forwardButton
 }
 
 public enum MediaAction: String, Codable, Sendable, CaseIterable, Hashable {
@@ -32,6 +36,8 @@ public enum MediaAction: String, Codable, Sendable, CaseIterable, Hashable {
     case mute
     case brightnessUp
     case brightnessDown
+    case keyboardBrightnessUp
+    case keyboardBrightnessDown
     case playPause
     case nextTrack
     case previousTrack
@@ -41,6 +47,15 @@ public enum DesktopAction: String, Codable, Sendable, CaseIterable, Hashable {
     case missionControl
     case appExpose
     case showDesktop
+    case launchpad
+    case moveLeftSpace
+    case moveRightSpace
+    case spotlight
+    case notificationCenter
+    case screenshotSelection
+    case screenshotFull
+    case emojiPicker
+    case toggleDock
     case lockScreen
     case hideFrontApp
     case quitFrontApp
@@ -54,6 +69,14 @@ public enum BrowserAction: String, Codable, Sendable, CaseIterable, Hashable {
     case previousTab
     case back
     case forward
+    case reload
+    case focusAddressBar
+    case newWindow
+    case newPrivateWindow
+    case zoomIn
+    case zoomOut
+    case zoomReset
+    case findInPage
 }
 
 public enum WindowAction: String, Codable, Sendable, CaseIterable, Hashable {
@@ -70,9 +93,21 @@ public enum WindowAction: String, Codable, Sendable, CaseIterable, Hashable {
     case rightThird
     case leftTwoThirds
     case rightTwoThirds
+    case centerHalf
+    case centerTwoThirds
+    case topLeftSixth
+    case topCenterSixth
+    case topRightSixth
+    case bottomLeftSixth
+    case bottomCenterSixth
+    case bottomRightSixth
     case maximize
     case almostMaximize
+    case maximizeHeight
+    case maximizeWidth
     case center
+    case makeLarger
+    case makeSmaller
     case nextDisplay
     case previousDisplay
     case minimize
@@ -91,6 +126,7 @@ public enum Action: Codable, Sendable, Equatable, Hashable {
     case launchApp(bundleID: String)
     case openURL(String)
     case runShortcut(name: String)
+    case typeText(String)
 
     private static func containsForbiddenControlOrSpoofingScalar(_ raw: String) -> Bool {
         for scalar in raw.unicodeScalars {
@@ -176,6 +212,15 @@ public enum Action: Codable, Sendable, Equatable, Hashable {
         return trimmed
     }
 
+    /// Validates text snippets for safe Unicode CGEvent typing (never accesses the system clipboard,
+    /// blocks C0/C1 controls, newlines/Return injection, zero-width & BiDi spoofing, capped at 256 UTF-16 units).
+    public static func validatedTypeText(_ raw: String) -> String? {
+        guard !containsForbiddenControlOrSpoofingScalar(raw) else { return nil }
+        guard !raw.isEmpty, raw.utf16.count <= 256 else { return nil }
+        guard raw.contains(where: { $0 != " " }) else { return nil }
+        return raw
+    }
+
     /// Validates a Shortcuts.app shortcut name against CLI flag injection, control chars,
     /// and Unicode BiDi/format spoofing characters.
     public static func validatedShortcutName(_ raw: String) -> String? {
@@ -215,6 +260,8 @@ public enum Action: Codable, Sendable, Equatable, Hashable {
             return Self.validatedURL(from: raw) != nil
         case .runShortcut(let name):
             return Self.validatedShortcutName(name) != nil
+        case .typeText(let text):
+            return Self.validatedTypeText(text) != nil
         }
     }
 
@@ -223,11 +270,11 @@ public enum Action: Codable, Sendable, Equatable, Hashable {
         return false
     }
 
-    /// Actions that invoke external executables, open web links, or launch external apps
-    /// must remain disabled until explicitly reviewed & confirmed when imported from JSON.
+    /// Actions that invoke external executables, open web links, launch external apps,
+    /// or type arbitrary text must remain disabled until explicitly reviewed & confirmed when imported from JSON.
     public var requiresImportConfirmation: Bool {
         switch self {
-        case .runShortcut, .openURL, .launchApp:
+        case .runShortcut, .openURL, .launchApp, .typeText:
             return true
         default:
             return false
@@ -243,6 +290,8 @@ public enum Action: Codable, Sendable, Equatable, Hashable {
             return "URL: \(raw)"
         case .launchApp(let bundleID):
             return "App Bundle ID: \(bundleID)"
+        case .typeText(let text):
+            return "Type Text: \"\(text)\""
         default:
             return nil
         }

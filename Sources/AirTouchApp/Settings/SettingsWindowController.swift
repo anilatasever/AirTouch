@@ -20,13 +20,19 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         let hosting = NSHostingController(rootView: rootView)
 
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 780, height: 540),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            contentRect: NSRect(x: 0, y: 0, width: 920, height: 620),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
+        let toolbar = NSToolbar(identifier: "AirTouchSettingsToolbar")
+        toolbar.showsBaselineSeparator = false
+        win.toolbar = toolbar
         win.title = L10n.tr("app.name")
-        win.minSize = NSSize(width: 680, height: 460)
+        win.titlebarAppearsTransparent = true
+        win.titleVisibility = .hidden
+        win.toolbarStyle = .unified
+        win.minSize = NSSize(width: 780, height: 540)
         win.isReleasedWhenClosed = false
         win.contentViewController = hosting
         win.delegate = self

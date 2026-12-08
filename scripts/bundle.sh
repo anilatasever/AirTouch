@@ -30,6 +30,9 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 cp "$BIN_PATH" "$MACOS_DIR/$APP_NAME"
 chmod 755 "$MACOS_DIR/$APP_NAME"
 cp "$ROOT_DIR/Support/Info.plist" "$CONTENTS_DIR/Info.plist"
+if [[ -f "$ROOT_DIR/Support/AppIcon.icns" ]]; then
+    cp "$ROOT_DIR/Support/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
+fi
 
 # Strip local/debug symbols to reduce attack surface and remove internal symbol names
 strip -x "$MACOS_DIR/$APP_NAME"

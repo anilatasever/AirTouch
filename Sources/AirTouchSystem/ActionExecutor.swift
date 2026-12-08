@@ -35,7 +35,12 @@ public final class ActionExecutor {
     public init() {}
 
     @discardableResult
-    public func execute(_ action: Action, windowGap: Double = 0.0) -> Bool {
+    public func execute(
+        _ action: Action,
+        windowGap: Double = 0.0,
+        repeatedSnapCycling: Bool = false,
+        targetWindowPID: pid_t? = nil
+    ) -> Bool {
         guard action.isValid else { return false }
         // Never inject actions while Secure Event Input is active (password fields, sudo, Keychain, Touch ID)
         guard !SecurityContextGuard.isSecureInputActive() else { return false }
@@ -57,7 +62,12 @@ public final class ActionExecutor {
             return EventPoster.postBrowserAction(browserAction)
 
         case .window(let windowAction):
-            return windowManager.perform(windowAction, gap: windowGap)
+            return windowManager.perform(
+                windowAction,
+                gap: windowGap,
+                repeatedCycling: repeatedSnapCycling,
+                targetPID: targetWindowPID
+            )
 
         case .launchApp(let bundleID):
             guard allowExternalLaunch() else { return false }
@@ -84,6 +94,10 @@ public final class ActionExecutor {
                 return false
             }
             return runValidatedShortcut(named: safeName)
+
+        case .typeText(let rawText):
+            guard allowExternalLaunch() else { return false }
+            return EventPoster.postTypeText(rawText)
         }
     }
 

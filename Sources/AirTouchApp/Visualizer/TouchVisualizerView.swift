@@ -7,35 +7,61 @@ struct TouchVisualizerView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(L10n.tr("visualizer.title"))
-                        .font(.title3.bold())
-                    Text(L10n.tr("visualizer.subtitle"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 18) {
+                HStack(spacing: 12) {
+                    Image(systemName: "waveform.path.ecg.rectangle")
+                        .font(.title2.weight(.medium))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 38, height: 38)
+                        .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L10n.tr("visualizer.title"))
+                            .font(.title3.bold())
+                        Text(L10n.tr("visualizer.subtitle"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(L10n.tr("visualizer.resetCalibration")) {
+                        appState.resetVisualizerCalibration()
+                    }
+                    .controlSize(.small)
                 }
 
-                // Live Trackpad / Magic Mouse Surface Canvas
+                // Sleek tactile anodized Trackpad / Magic Mouse hardware surface
                 ZStack(alignment: .topLeading) {
-                    RoundedRectangle(cornerRadius: 16)
-                        .fill(Color(nsColor: .controlBackgroundColor))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 16)
-                                .strokeBorder(Color.secondary.opacity(0.35), lineWidth: 1.5)
+                    RoundedRectangle(cornerRadius: 18)
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    Color(red: 0.11, green: 0.13, blue: 0.19),
+                                    Color(red: 0.06, green: 0.07, blue: 0.11)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
                         )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 18)
+                                .strokeBorder(Color.white.opacity(0.14), lineWidth: 1.5)
+                        )
+                        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
 
                     Canvas { context, size in
+                        drawSubtleGrid(in: context, size: size)
                         drawOverlayZones(in: context, size: size)
                         if let snap = appState.visualizerSnapshot {
                             drawTouches(snap: snap, in: context, size: size)
                         }
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    .clipShape(RoundedRectangle(cornerRadius: 18))
 
                     if let snap = appState.visualizerSnapshot {
-                        HStack(spacing: 10) {
-                            statusPill("\(snap.frame.deviceKind == .trackpad ? "Trackpad" : "Magic Mouse") • \(snap.filtered.frame.activeCount) / \(snap.frame.activeCount)")
+                        HStack(spacing: 8) {
+                            statusPill(
+                                "\(snap.frame.deviceKind == .trackpad ? "Trackpad" : "Magic Mouse") • \(snap.filtered.frame.activeCount)/\(snap.frame.activeCount)",
+                                color: .cyan
+                            )
                             if snap.filtered.rejectedPalmCount > 0 {
                                 statusPill("\(L10n.tr("visualizer.palmRejected")): \(snap.filtered.rejectedPalmCount)", color: .orange)
                             }
@@ -43,65 +69,87 @@ struct TouchVisualizerView: View {
                                 statusPill(L10n.tr("visualizer.typingGuard"), color: .purple)
                             }
                         }
-                        .padding(10)
+                        .padding(12)
+                    } else {
+                        VStack(spacing: 8) {
+                            Image(systemName: "hand.tap")
+                                .font(.title)
+                                .foregroundStyle(.white.opacity(0.28))
+                            Text(L10n.tr("visualizer.waitingTouch"))
+                                .font(.callout)
+                                .foregroundStyle(.white.opacity(0.45))
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
-                .frame(height: 230)
+                .frame(height: 250)
 
-                // Live calibration telemetry
-                if let snap = appState.visualizerSnapshot {
-                    HStack(spacing: 16) {
-                        Text(String(format: "X range: [%.3f … %.3f]", snap.minSeenX, snap.maxSeenX))
-                        Text(String(format: "Y range: [%.3f … %.3f]", snap.minSeenY, snap.maxSeenY))
-                        if let last = appState.lastTrigger {
-                            Spacer()
+                // Live calibration & trigger latency telemetry bar
+                HStack(spacing: 14) {
+                    if let snap = appState.visualizerSnapshot {
+                        Text(String(format: "X: [%.3f … %.3f]", snap.minSeenX, snap.maxSeenX))
+                        Text(String(format: "Y: [%.3f … %.3f]", snap.minSeenY, snap.maxSeenY))
+                    }
+                    Spacer()
+                    if let last = appState.lastTrigger {
+                        HStack(spacing: 5) {
+                            Circle().fill(Color.green).frame(width: 6, height: 6)
                             Text(L10n.format("menu.lastTrigger", last.ruleName, last.latencyMilliseconds))
                                 .foregroundStyle(.green)
                         }
                     }
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
                 }
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
 
-                GroupBox(L10n.tr("visualizer.sensitivity")) {
+                GroupBox {
                     VStack(spacing: 10) {
                         sliderRow(
-                            "Tap Max Duration",
+                            L10n.tr("visualizer.tapMaxDuration"),
                             value: binding(\.sensitivity.tapMaxDuration),
                             range: 0.10...0.45,
                             format: "%.2f s"
                         )
                         sliderRow(
-                            "Swipe Min Distance",
+                            L10n.tr("visualizer.swipeMinDistance"),
                             value: floatBinding(\.sensitivity.swipeMinDistance),
                             range: 0.06...0.30,
                             format: "%.2f"
                         )
                         sliderRow(
-                            "Pinch Scale Delta",
+                            L10n.tr("visualizer.pinchScaleDelta"),
                             value: floatBinding(\.sensitivity.pinchMinScaleDelta),
                             range: 0.10...0.40,
                             format: "%.2f"
                         )
                         sliderRow(
-                            "Hold Duration",
+                            L10n.tr("visualizer.rotateMinAngle"),
+                            value: floatBinding(\.sensitivity.rotateMinAngle),
+                            range: 0.15...0.75,
+                            format: "%.2f rad"
+                        )
+                        sliderRow(
+                            L10n.tr("visualizer.holdDuration"),
                             value: binding(\.sensitivity.holdMinDuration),
                             range: 0.30...1.00,
                             format: "%.2f s"
                         )
                         sliderRow(
-                            "Corner Zone Size",
+                            L10n.tr("visualizer.cornerSize"),
                             value: floatBinding(\.sensitivity.cornerSize),
                             range: 0.10...0.28,
                             format: "%.2f"
                         )
                     }
-                    .padding(6)
+                    .padding(8)
+                } label: {
+                    Label(L10n.tr("visualizer.sensitivity"), systemImage: "dial.medium")
+                        .font(.headline)
                 }
 
-                GroupBox(L10n.tr("visualizer.palmSettings")) {
-                    VStack(spacing: 10) {
-                        Toggle("Palm & Typing Guard", isOn: Binding(
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Toggle(L10n.tr("visualizer.palmToggle"), isOn: Binding(
                             get: { appState.config.palmRejection.enabled },
                             set: { newVal in
                                 var cfg = appState.config
@@ -109,31 +157,52 @@ struct TouchVisualizerView: View {
                                 appState.saveConfig(cfg)
                             }
                         ))
+                        .toggleStyle(.switch)
 
                         sliderRow(
-                            "Typing Guard Window",
+                            L10n.tr("visualizer.typingGuardWindow"),
                             value: binding(\.palmRejection.typingGuardSeconds),
                             range: 0.0...0.60,
                             format: "%.2f s"
                         )
                         sliderRow(
-                            "Max Palm Major Axis",
+                            L10n.tr("visualizer.maxPalmMajor"),
                             value: floatBinding(\.palmRejection.maxMajorAxis),
                             range: 10.0...40.0,
                             format: "%.1f"
                         )
                         sliderRow(
-                            "Side Edge Strip",
+                            L10n.tr("visualizer.edgeStrip"),
                             value: floatBinding(\.palmRejection.edgeExclusionWidth),
                             range: 0.0...0.18,
                             format: "%.2f"
                         )
                     }
-                    .padding(6)
+                    .padding(8)
+                } label: {
+                    Label(L10n.tr("visualizer.palmSettings"), systemImage: "hand.raised.fingers.spread")
+                        .font(.headline)
                 }
             }
-            .padding(20)
+            .padding(22)
         }
+    }
+
+    private func drawSubtleGrid(in context: GraphicsContext, size: CGSize) {
+        let cols = 8
+        let rows = 5
+        var grid = Path()
+        for c in 1..<cols {
+            let x = CGFloat(c) * size.width / CGFloat(cols)
+            grid.move(to: CGPoint(x: x, y: 0))
+            grid.addLine(to: CGPoint(x: x, y: size.height))
+        }
+        for r in 1..<rows {
+            let y = CGFloat(r) * size.height / CGFloat(rows)
+            grid.move(to: CGPoint(x: 0, y: y))
+            grid.addLine(to: CGPoint(x: size.width, y: y))
+        }
+        context.stroke(grid, with: .color(.white.opacity(0.04)), lineWidth: 1)
     }
 
     private func drawOverlayZones(in context: GraphicsContext, size: CGSize) {
@@ -142,8 +211,8 @@ struct TouchVisualizerView: View {
         if edgeW > 0 && appState.config.palmRejection.enabled {
             let leftPalm = CGRect(x: 0, y: size.height - lowerH, width: edgeW, height: lowerH)
             let rightPalm = CGRect(x: size.width - edgeW, y: size.height - lowerH, width: edgeW, height: lowerH)
-            context.fill(Path(leftPalm), with: .color(.orange.opacity(0.08)))
-            context.fill(Path(rightPalm), with: .color(.orange.opacity(0.08)))
+            context.fill(Path(leftPalm), with: .color(.orange.opacity(0.14)))
+            context.fill(Path(rightPalm), with: .color(.orange.opacity(0.14)))
         }
 
         let cs = CGFloat(appState.config.sensitivity.cornerSize)
@@ -158,7 +227,7 @@ struct TouchVisualizerView: View {
         for rect in corners {
             context.stroke(
                 Path(rect),
-                with: .color(.accentColor.opacity(0.25)),
+                with: .color(.cyan.opacity(0.28)),
                 style: StrokeStyle(lineWidth: 1, dash: [4, 3])
             )
         }
@@ -170,28 +239,36 @@ struct TouchVisualizerView: View {
             let pt = snap.frame.touches[i]
             guard pt.phase.isActive else { continue }
             let px = CGFloat(pt.x) * size.width
-            // MultitouchSupport Y=0 is bottom, Y=1 is top -> flip for Canvas top-left origin
             let py = (1.0 - CGFloat(pt.y)) * size.height
-            let w = max(14, CGFloat(pt.majorAxis) * 2.4)
-            let h = max(12, CGFloat(pt.minorAxis) * 2.4)
+            let w = max(18, CGFloat(pt.majorAxis) * 2.5)
+            let h = max(14, CGFloat(pt.minorAxis) * 2.5)
             let rejected = filter.isPalmContact(pt, deviceKind: snap.frame.deviceKind)
+            let color: Color = rejected ? .orange : .cyan
 
             var ctx = context
             ctx.translateBy(x: px, y: py)
             ctx.rotate(by: Angle(radians: Double(-pt.angle)))
+
+            let halo = Path(ellipseIn: CGRect(x: -w * 0.72, y: -h * 0.72, width: w * 1.44, height: h * 1.44))
+            ctx.fill(halo, with: .color(color.opacity(0.16)))
+
             let ellipse = Path(ellipseIn: CGRect(x: -w / 2, y: -h / 2, width: w, height: h))
-            let color: Color = rejected ? .orange : .accentColor
-            ctx.fill(ellipse, with: .color(color.opacity(0.35)))
+            ctx.fill(ellipse, with: .color(color.opacity(0.45)))
             ctx.stroke(ellipse, with: .color(color), lineWidth: 2)
+
+            let core = Path(ellipseIn: CGRect(x: -3, y: -3, width: 6, height: 6))
+            ctx.fill(core, with: .color(.white))
         }
     }
 
-    private func statusPill(_ text: String, color: Color = .secondary) -> some View {
+    private func statusPill(_ text: String, color: Color) -> some View {
         Text(text)
-            .font(.caption.monospaced())
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(color.opacity(0.18), in: Capsule())
+            .font(.caption.monospaced().weight(.medium))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 3.5)
+            .background(color.opacity(0.28), in: Capsule())
+            .overlay(Capsule().strokeBorder(color.opacity(0.45), lineWidth: 0.8))
     }
 
     private func sliderRow(
@@ -202,11 +279,13 @@ struct TouchVisualizerView: View {
     ) -> some View {
         HStack {
             Text(title)
-                .frame(width: 165, alignment: .leading)
+                .font(.callout)
+                .frame(width: 210, alignment: .leading)
             Slider(value: value, in: range)
             Text(String(format: format, value.wrappedValue))
-                .font(.caption.monospaced())
-                .frame(width: 56, alignment: .trailing)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 68, alignment: .trailing)
         }
     }
 

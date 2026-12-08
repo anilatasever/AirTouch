@@ -651,4 +651,26 @@ struct AdversarialSecurityTests {
         let zeroRect = Rect2D(x: 0, y: 0, width: 0, height: 400)
         #expect(WindowGeometry.targetAXRect(for: .maximize, currentWindowAXRect: zeroRect, screens: [screen], gap: 0) == nil)
     }
+
+    @Test("Rejects unknown nested keys inside windowHotkeys and windowHotkeys.modifiers")
+    func rejectsUnknownWindowHotkeyKeys() throws {
+        let baseData = try ConfigStore.encode(.defaultConfig())
+        var root = try #require(JSONSerialization.jsonObject(with: baseData) as? [String: Any])
+        var hotkeys = try #require(root["windowHotkeys"] as? [[String: Any]])
+        hotkeys[0]["evilFlag"] = true
+        root["windowHotkeys"] = hotkeys
+        let badData = try JSONSerialization.data(withJSONObject: root)
+        #expect(throws: ConfigError.unknownNestedKeys(section: "windowHotkeys[0]", keys: ["evilFlag"])) {
+            _ = try ConfigStore.decodeStrict(from: badData)
+        }
+
+        root = try #require(JSONSerialization.jsonObject(with: baseData) as? [String: Any])
+        hotkeys = try #require(root["windowHotkeys"] as? [[String: Any]])
+        hotkeys[0]["modifiers"] = ["rawValue": 6, "injected": 1]
+        root["windowHotkeys"] = hotkeys
+        let badModData = try JSONSerialization.data(withJSONObject: root)
+        #expect(throws: ConfigError.unknownNestedKeys(section: "windowHotkeys[0].modifiers", keys: ["injected"])) {
+            _ = try ConfigStore.decodeStrict(from: badModData)
+        }
+    }
 }

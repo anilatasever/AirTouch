@@ -15,25 +15,35 @@ public struct FrontmostAppSnapshot: Sendable, Equatable {
     }
 }
 
-/// Event-driven frontmost application tracker (zero polling).
+/// Event-driven frontmost application & Space tracker (zero polling).
+/// Also remembers the most recent non-AirTouch external app for Window Quick-Test & 1-click Exclude.
 public final class FrontmostAppMonitor: @unchecked Sendable {
     private let lock = NSLock()
     private let probeQueue = DispatchQueue(label: "com.local.airtouch.fullscreenprobe", qos: .utility)
     private var snapshot: FrontmostAppSnapshot
+    private var lastExternalSnapshot: FrontmostAppSnapshot?
     private var cachedFullScreen: Bool = false
-    private var observerToken: NSObjectProtocol?
+    private var appObserverToken: NSObjectProtocol?
+    private var spaceObserverToken: NSObjectProtocol?
 
     public init() {
         let initialApp = NSWorkspace.shared.frontmostApplication
-        self.snapshot = FrontmostAppSnapshot(
+        let initialSnap = FrontmostAppSnapshot(
             bundleID: initialApp?.bundleIdentifier,
             localizedName: initialApp?.localizedName,
             processID: initialApp?.processIdentifier ?? 0
         )
+        self.snapshot = initialSnap
+        if initialSnap.processID > 0 && initialSnap.processID != getpid() {
+            self.lastExternalSnapshot = initialSnap
+        }
     }
 
     public func start() {
-        let token = NSWorkspace.shared.notificationCenter.addObserver(
+        stop()
+
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        let appToken = wsCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
             object: nil,
             queue: nil
@@ -48,34 +58,55 @@ public final class FrontmostAppMonitor: @unchecked Sendable {
             )
             self.lock.lock()
             self.snapshot = updated
+            if updated.processID > 0 && updated.processID != getpid() {
+                self.lastExternalSnapshot = updated
+            }
             self.lock.unlock()
             self.refreshFullScreenAsync(for: updated.processID)
         }
+
+        let spaceToken = wsCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            let pid = self.currentSnapshot().processID
+            self.refreshFullScreenAsync(for: pid)
+        }
+
         lock.lock()
-        let old = observerToken
-        observerToken = token
+        appObserverToken = appToken
+        spaceObserverToken = spaceToken
         let initialPID = snapshot.processID
         lock.unlock()
-        if let old {
-            NSWorkspace.shared.notificationCenter.removeObserver(old)
-        }
+
         refreshFullScreenAsync(for: initialPID)
     }
 
     public func stop() {
         lock.lock()
-        let token = observerToken
-        observerToken = nil
+        let appTok = appObserverToken
+        let spaceTok = spaceObserverToken
+        appObserverToken = nil
+        spaceObserverToken = nil
         lock.unlock()
-        if let token {
-            NSWorkspace.shared.notificationCenter.removeObserver(token)
-        }
+
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        if let appTok { wsCenter.removeObserver(appTok) }
+        if let spaceTok { wsCenter.removeObserver(spaceTok) }
     }
 
     public func currentSnapshot() -> FrontmostAppSnapshot {
         lock.lock()
         defer { lock.unlock() }
         return snapshot
+    }
+
+    public func lastExternalApp() -> FrontmostAppSnapshot? {
+        lock.lock()
+        defer { lock.unlock() }
+        return lastExternalSnapshot
     }
 
     /// Lock-only non-blocking fullscreen state read (safe inside CGEventTap callbacks without AX/WindowServer IPC).
@@ -109,7 +140,6 @@ public final class FrontmostAppMonitor: @unchecked Sendable {
     public static func isFrontmostAppFullScreen(pid: pid_t) -> Bool {
         guard pid > 0 else { return false }
 
-        // 1. Fast path via Accessibility AXFullScreen attribute (per-element 0.5s timeout & strict CFGetTypeID)
         if AXIsProcessTrusted() {
             let appElem = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(appElem, 0.50)
@@ -130,7 +160,6 @@ public final class FrontmostAppMonitor: @unchecked Sendable {
             }
         }
 
-        // 2. Fallback: CGWindowList bounds check (bounds + PID do not need Screen Recording)
         guard let windowInfoList = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements],
             kCGNullWindowID
@@ -138,7 +167,6 @@ public final class FrontmostAppMonitor: @unchecked Sendable {
             return false
         }
 
-        // Build list of display bounds in Quartz coordinates
         var displayCount: UInt32 = 0
         CGGetActiveDisplayList(0, nil, &displayCount)
         guard displayCount > 0 else { return false }

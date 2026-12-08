@@ -6,11 +6,14 @@ public enum ConfigError: Error, Sendable, Equatable {
     case unsupportedSchemaVersion(Int)
     case tooManyRules(Int)
     case tooManyExcludedApps(Int)
+    case tooManyWindowHotkeys(Int)
     case unknownTopLevelKeys([String])
     case unknownNestedKeys(section: String, keys: [String])
     case duplicateRuleID(UUID)
+    case duplicateHotkeyID(UUID)
     case unsafeFileType
     case invalidRule(index: Int)
+    case invalidWindowHotkey(index: Int)
     case invalidExcludedBundleID(String)
     case invalidSensitivity
     case invalidPalmRejection
@@ -23,6 +26,7 @@ public struct AirTouchConfig: Codable, Sendable, Equatable {
     public static let maxFileBytes = 1_048_576 // 1 MB
     public static let maxRuleCount = 500
     public static let maxExcludedAppCount = 200
+    public static let maxWindowHotkeyCount = 64
 
     public var schemaVersion: Int
     public var rules: [GestureRule]
@@ -30,9 +34,15 @@ public struct AirTouchConfig: Codable, Sendable, Equatable {
     public var sensitivity: SensitivitySettings
     public var palmRejection: PalmRejectionConfig
     public var hapticFeedbackEnabled: Bool
+    public var hapticStrength: HapticStrength
     public var hudFeedbackEnabled: Bool
     public var pauseInFullScreen: Bool
     public var launchAtLogin: Bool
+    public var dragToSnapEnabled: Bool
+    public var repeatedSnapCyclingEnabled: Bool
+    public var fnMiddleDragEnabled: Bool
+    public var windowHotkeysEnabled: Bool
+    public var windowHotkeys: [WindowHotkeyBinding]
 
     public init(
         schemaVersion: Int = AirTouchConfig.currentSchemaVersion,
@@ -41,9 +51,15 @@ public struct AirTouchConfig: Codable, Sendable, Equatable {
         sensitivity: SensitivitySettings = .default,
         palmRejection: PalmRejectionConfig = .default,
         hapticFeedbackEnabled: Bool = true,
+        hapticStrength: HapticStrength = .medium,
         hudFeedbackEnabled: Bool = true,
         pauseInFullScreen: Bool = true,
-        launchAtLogin: Bool = false
+        launchAtLogin: Bool = false,
+        dragToSnapEnabled: Bool = false,
+        repeatedSnapCyclingEnabled: Bool = true,
+        fnMiddleDragEnabled: Bool = false,
+        windowHotkeysEnabled: Bool = false,
+        windowHotkeys: [WindowHotkeyBinding] = WindowHotkeyBinding.defaultBindings()
     ) {
         self.schemaVersion = schemaVersion
         self.rules = rules
@@ -51,19 +67,134 @@ public struct AirTouchConfig: Codable, Sendable, Equatable {
         self.sensitivity = sensitivity
         self.palmRejection = palmRejection
         self.hapticFeedbackEnabled = hapticFeedbackEnabled
+        self.hapticStrength = hapticStrength
         self.hudFeedbackEnabled = hudFeedbackEnabled
         self.pauseInFullScreen = pauseInFullScreen
         self.launchAtLogin = launchAtLogin
+        self.dragToSnapEnabled = dragToSnapEnabled
+        self.repeatedSnapCyclingEnabled = repeatedSnapCyclingEnabled
+        self.fnMiddleDragEnabled = fnMiddleDragEnabled
+        self.windowHotkeysEnabled = windowHotkeysEnabled
+        self.windowHotkeys = windowHotkeys
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion, rules, excludedAppBundleIDs, sensitivity, palmRejection
+        case hapticFeedbackEnabled, hapticStrength, hudFeedbackEnabled
+        case pauseInFullScreen, launchAtLogin
+        case dragToSnapEnabled, repeatedSnapCyclingEnabled, fnMiddleDragEnabled
+        case windowHotkeysEnabled, windowHotkeys
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try c.decode(Int.self, forKey: .schemaVersion)
+        rules = try c.decode([GestureRule].self, forKey: .rules)
+        excludedAppBundleIDs = try c.decode([String].self, forKey: .excludedAppBundleIDs)
+        sensitivity = try c.decode(SensitivitySettings.self, forKey: .sensitivity)
+        palmRejection = try c.decode(PalmRejectionConfig.self, forKey: .palmRejection)
+        hapticFeedbackEnabled = try c.decode(Bool.self, forKey: .hapticFeedbackEnabled)
+        hapticStrength = try c.decodeIfPresent(HapticStrength.self, forKey: .hapticStrength) ?? .medium
+        hudFeedbackEnabled = try c.decode(Bool.self, forKey: .hudFeedbackEnabled)
+        pauseInFullScreen = try c.decode(Bool.self, forKey: .pauseInFullScreen)
+        launchAtLogin = try c.decode(Bool.self, forKey: .launchAtLogin)
+        dragToSnapEnabled = try c.decodeIfPresent(Bool.self, forKey: .dragToSnapEnabled) ?? false
+        repeatedSnapCyclingEnabled = try c.decodeIfPresent(Bool.self, forKey: .repeatedSnapCyclingEnabled) ?? true
+        fnMiddleDragEnabled = try c.decodeIfPresent(Bool.self, forKey: .fnMiddleDragEnabled) ?? false
+        windowHotkeysEnabled = try c.decodeIfPresent(Bool.self, forKey: .windowHotkeysEnabled) ?? false
+        windowHotkeys = try c.decodeIfPresent([WindowHotkeyBinding].self, forKey: .windowHotkeys) ?? WindowHotkeyBinding.defaultBindings()
     }
 
     /// Safe default profile using ONLY gestures that do not conflict with macOS defaults
-    /// (including 3-finger drag, 4-finger swipe, 2-finger pinch/right-click, Magic Mouse horiz swipe).
-    public static func defaultConfig() -> AirTouchConfig {
-        AirTouchConfig(
-            rules: [
+    /// (including 3-finger drag, 4-finger swipe, 2-finger pinch/rotate/right-click, Magic Mouse horiz swipe).
+    public static func defaultConfig(preferEnglish: Bool = false) -> AirTouchConfig {
+        let rules: [GestureRule]
+        if preferEnglish {
+            rules = [
+                GestureRule(
+                    name: "3-Finger Tap → Middle Click",
+                    trigger: .trackpadTap(fingers: 3),
+                    action: .mouseClick(.middle),
+                    isEnabled: true
+                ),
+                GestureRule(
+                    name: "3-Finger Click → Middle Click",
+                    trigger: .trackpadClick(fingers: 3),
+                    action: .mouseClick(.middle),
+                    isEnabled: true
+                ),
+                GestureRule(
+                    name: "TipTap Right → Next Tab",
+                    trigger: .trackpadTipTap(restingFingers: 1, side: .right),
+                    action: .browser(.nextTab),
+                    isEnabled: true
+                ),
+                GestureRule(
+                    name: "TipTap Left → Previous Tab",
+                    trigger: .trackpadTipTap(restingFingers: 1, side: .left),
+                    action: .browser(.previousTab),
+                    isEnabled: true
+                ),
+                GestureRule(
+                    name: "4-Finger Tap → Maximize Window",
+                    trigger: .trackpadTap(fingers: 4),
+                    action: .window(.maximize),
+                    isEnabled: true
+                ),
+                GestureRule(
+                    name: "3-Finger Pinch In → Close Tab",
+                    trigger: .trackpadPinch(fingers: 3, direction: .in),
+                    action: .browser(.closeTab),
+                    isEnabled: false
+                ),
+                GestureRule(
+                    name: "Magic Mouse Middle Click → Middle Click",
+                    trigger: .magicMouseMiddleClick,
+                    action: .mouseClick(.middle),
+                    isEnabled: true
+                ),
+                GestureRule(
+                    name: "Magic Mouse Middle Tap → Middle Click",
+                    trigger: .magicMouseMiddleTap,
+                    action: .mouseClick(.middle),
+                    isEnabled: true
+                ),
+                GestureRule(
+                    name: "Magic Mouse 2-Finger Up → Volume Up",
+                    trigger: .magicMouseSwipe(direction: .up),
+                    action: .media(.volumeUp),
+                    isEnabled: true
+                ),
+                GestureRule(
+                    name: "Magic Mouse 2-Finger Down → Volume Down",
+                    trigger: .magicMouseSwipe(direction: .down),
+                    action: .media(.volumeDown),
+                    isEnabled: true
+                ),
+                GestureRule(
+                    name: "Mouse Button 4 → Browser Back",
+                    trigger: .mouseButton(button: 4),
+                    action: .browser(.back),
+                    isEnabled: false
+                ),
+                GestureRule(
+                    name: "Mouse Button 5 → Browser Forward",
+                    trigger: .mouseButton(button: 5),
+                    action: .browser(.forward),
+                    isEnabled: false
+                )
+            ]
+        } else {
+            rules = [
                 GestureRule(
                     name: "3 Parmak Tap → Orta Tık",
                     trigger: .trackpadTap(fingers: 3),
+                    action: .mouseClick(.middle),
+                    isEnabled: true
+                ),
+                GestureRule(
+                    name: "3 Parmak Fiziksel Tık → Orta Tık",
+                    trigger: .trackpadClick(fingers: 3),
                     action: .mouseClick(.middle),
                     isEnabled: true
                 ),
@@ -92,6 +223,12 @@ public struct AirTouchConfig: Codable, Sendable, Equatable {
                     isEnabled: false
                 ),
                 GestureRule(
+                    name: "Magic Mouse Orta Tık → Orta Tık",
+                    trigger: .magicMouseMiddleClick,
+                    action: .mouseClick(.middle),
+                    isEnabled: true
+                ),
+                GestureRule(
                     name: "Magic Mouse Orta Tap → Orta Tık",
                     trigger: .magicMouseMiddleTap,
                     action: .mouseClick(.middle),
@@ -108,9 +245,22 @@ public struct AirTouchConfig: Codable, Sendable, Equatable {
                     trigger: .magicMouseSwipe(direction: .down),
                     action: .media(.volumeDown),
                     isEnabled: true
+                ),
+                GestureRule(
+                    name: "Fare Tuşu 4 → Tarayıcı Geri",
+                    trigger: .mouseButton(button: 4),
+                    action: .browser(.back),
+                    isEnabled: false
+                ),
+                GestureRule(
+                    name: "Fare Tuşu 5 → Tarayıcı İleri",
+                    trigger: .mouseButton(button: 5),
+                    action: .browser(.forward),
+                    isEnabled: false
                 )
             ]
-        )
+        }
+        return AirTouchConfig(rules: rules)
     }
 
     public func validate() throws {
@@ -123,6 +273,9 @@ public struct AirTouchConfig: Codable, Sendable, Equatable {
         guard excludedAppBundleIDs.count <= Self.maxExcludedAppCount else {
             throw ConfigError.tooManyExcludedApps(excludedAppBundleIDs.count)
         }
+        guard windowHotkeys.count <= Self.maxWindowHotkeyCount else {
+            throw ConfigError.tooManyWindowHotkeys(windowHotkeys.count)
+        }
         var seenIDs = Set<UUID>()
         seenIDs.reserveCapacity(rules.count)
         for (idx, rule) in rules.enumerated() {
@@ -134,6 +287,16 @@ public struct AirTouchConfig: Codable, Sendable, Equatable {
             }
             if !seenIDs.insert(rule.id).inserted {
                 throw ConfigError.duplicateRuleID(rule.id)
+            }
+        }
+        var seenHotkeyIDs = Set<UUID>()
+        seenHotkeyIDs.reserveCapacity(windowHotkeys.count)
+        for (idx, binding) in windowHotkeys.enumerated() {
+            if !binding.isValid {
+                throw ConfigError.invalidWindowHotkey(index: idx)
+            }
+            if !seenHotkeyIDs.insert(binding.id).inserted {
+                throw ConfigError.duplicateHotkeyID(binding.id)
             }
         }
         for bid in excludedAppBundleIDs {
@@ -158,9 +321,15 @@ public enum ConfigStore {
         "sensitivity",
         "palmRejection",
         "hapticFeedbackEnabled",
+        "hapticStrength",
         "hudFeedbackEnabled",
         "pauseInFullScreen",
-        "launchAtLogin"
+        "launchAtLogin",
+        "dragToSnapEnabled",
+        "repeatedSnapCyclingEnabled",
+        "fnMiddleDragEnabled",
+        "windowHotkeysEnabled",
+        "windowHotkeys"
     ]
 
     private static let allowedRuleKeys: Set<String> = [
@@ -173,12 +342,21 @@ public enum ConfigStore {
         "requiresManualConfirmation"
     ]
 
+    private static let allowedWindowHotkeyKeys: Set<String> = [
+        "id",
+        "action",
+        "keyCode",
+        "modifiers",
+        "isEnabled"
+    ]
+
     private static let allowedSensitivityKeys: Set<String> = [
         "tapMaxDuration",
         "tapMaxMovement",
         "swipeMinDistance",
         "swipeDirectionRatio",
         "pinchMinScaleDelta",
+        "rotateMinAngle",
         "tipTapMaxDuration",
         "holdMinDuration",
         "cooldownDuration",
@@ -211,13 +389,20 @@ public enum ConfigStore {
         "trackpadClick": ["fingers"],
         "trackpadTipTap": ["restingFingers", "side"],
         "trackpadPinch": ["fingers", "direction"],
+        "trackpadRotate": ["fingers", "direction"],
         "trackpadHold": ["fingers"],
         "trackpadSwipe": ["fingers", "direction"],
         "trackpadCornerTap": ["corner", "fingers"],
+        "trackpadCornerClick": ["corner"],
         "magicMouseTap": ["fingers"],
         "magicMouseMiddleTap": [],
+        "magicMouseClick": ["fingers"],
+        "magicMouseMiddleClick": [],
         "magicMouseTipTap": ["side"],
-        "magicMouseSwipe": ["direction"]
+        "magicMouseSwipe": ["direction"],
+        "magicMouseThreeFingerSwipe": ["direction"],
+        "mouseButton": ["button"],
+        "modifierClick": ["modifier"]
     ]
 
     private static let allowedActionPayloadKeys: [String: Set<String>] = [
@@ -229,7 +414,8 @@ public enum ConfigStore {
         "window": ["_0"],
         "launchApp": ["bundleID"],
         "openURL": ["_0"],
-        "runShortcut": ["name"]
+        "runShortcut": ["name"],
+        "typeText": ["_0"]
     ]
 
     private static func validateJSONStructureBounds(_ data: Data) throws {
@@ -355,6 +541,22 @@ public enum ConfigStore {
                 }
             }
         }
+        if let rawHotkeys = dict["windowHotkeys"] as? [Any] {
+            for (idx, item) in rawHotkeys.enumerated() {
+                if let hDict = item as? [String: Any] {
+                    let extra = Set(hDict.keys).subtracting(allowedWindowHotkeyKeys)
+                    if !extra.isEmpty {
+                        throw ConfigError.unknownNestedKeys(section: "windowHotkeys[\(idx)]", keys: extra.sorted())
+                    }
+                    if let modDict = hDict["modifiers"] as? [String: Any] {
+                        let extraMods = Set(modDict.keys).subtracting(["rawValue"])
+                        if !extraMods.isEmpty {
+                            throw ConfigError.unknownNestedKeys(section: "windowHotkeys[\(idx)].modifiers", keys: extraMods.sorted())
+                        }
+                    }
+                }
+            }
+        }
 
         let decoder = JSONDecoder()
         let config: AirTouchConfig
@@ -369,11 +571,13 @@ public enum ConfigStore {
     }
 
     /// Imports an untrusted external JSON profile:
-    /// runs full strict validation, resets `launchAtLogin`, and disables all external-execution rules
-    /// (Shortcuts, Open URL, Launch App) until the user explicitly reviews and confirms them.
+    /// runs full strict validation, resets `launchAtLogin` and `windowHotkeysEnabled`,
+    /// and disables all external-execution/text-injection rules (Shortcuts, Open URL, Launch App, Type Text)
+    /// until the user explicitly reviews and confirms them.
     public static func importData(_ data: Data) throws -> AirTouchConfig {
         var config = try decodeStrict(from: data)
         config.launchAtLogin = false
+        config.windowHotkeysEnabled = false
         for i in config.rules.indices {
             if config.rules[i].action.requiresImportConfirmation {
                 config.rules[i].isEnabled = false
@@ -381,6 +585,29 @@ public enum ConfigStore {
             }
         }
         return config
+    }
+
+    /// Safely merges imported rules into an existing config while preserving local settings,
+    /// excluded apps, and security lockdown on all imported external-action rules.
+    public static func mergeImported(_ imported: AirTouchConfig, into existing: AirTouchConfig) throws -> AirTouchConfig {
+        var merged = existing
+        var seenIDs = Set(existing.rules.map(\.id))
+        for var rule in imported.rules {
+            if rule.action.requiresImportConfirmation {
+                rule.isEnabled = false
+                rule.requiresManualConfirmation = true
+            }
+            if seenIDs.contains(rule.id) {
+                rule.id = UUID()
+            }
+            guard merged.rules.count < AirTouchConfig.maxRuleCount else {
+                throw ConfigError.tooManyRules(merged.rules.count + 1)
+            }
+            seenIDs.insert(rule.id)
+            merged.rules.append(rule)
+        }
+        try merged.validate()
+        return merged
     }
 
     /// Imports an untrusted external JSON file safely (`O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`, <= 1 MB)
@@ -412,7 +639,8 @@ public enum ConfigStore {
     /// trusting group/world-writable files, or trusting files/dirs owned by another UID.
     public static func load(from url: URL = defaultConfigURL) throws -> AirTouchConfig {
         guard let data = try readBoundedRegularFile(from: url, allowMissing: true, strictOwnership: true) else {
-            return .defaultConfig()
+            let preferEnglish = !(Locale.preferredLanguages.first?.lowercased().hasPrefix("tr") ?? true)
+            return .defaultConfig(preferEnglish: preferEnglish)
         }
         return try decodeStrict(from: data)
     }
@@ -532,7 +760,6 @@ public enum ConfigStore {
         let dirURL = url.deletingLastPathComponent()
         let fm = FileManager.default
 
-        // Open parent directory with O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC to eliminate TOCTOU races
         var dirFD = open(dirPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         if dirFD < 0 {
             if errno == ELOOP || errno == ENOTDIR {
@@ -568,7 +795,6 @@ public enum ConfigStore {
             }
         }
 
-        // Refuse overwriting a symlink, FIFO, or foreign-owned file at destination
         var dstStat = stat()
         if fstatat(dirFD, fileName, &dstStat, AT_SYMLINK_NOFOLLOW) == 0 {
             guard (dstStat.st_mode & S_IFMT) == S_IFREG else {

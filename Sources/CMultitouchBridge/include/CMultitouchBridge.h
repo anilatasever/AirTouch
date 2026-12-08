@@ -72,10 +72,17 @@ typedef struct {
     int32_t trackpadActiveFingers;
     int32_t magicMouseActiveFingers;
     uint64_t lastDeviceID;
+    uint64_t trackpadLastDeviceID;
+    uint64_t magicMouseLastDeviceID;
     int32_t lastFamilyID;
     bool lastIsBuiltIn;
+    bool lastIsMagicMouse;
     float lastCentroidX;
     float lastCentroidY;
+    float trackpadCentroidX;
+    float trackpadCentroidY;
+    float magicMouseCentroidX;
+    float magicMouseCentroidY;
 } ATAtomicTouchSnapshot;
 
 typedef void (*ATFrameHandler)(const ATRawFrame * _Nonnull frame, void * _Nullable context);
@@ -118,6 +125,10 @@ ATAtomicTouchSnapshot at_bridge_get_atomic_snapshot(void);
 
 /// Updates lock-free palm rejection thresholds used for ClickTap's active finger count.
 void at_bridge_set_palm_filter(ATPalmFilterParams params);
+
+/// Toggles whether the live Touch Studio visualizer is open so consecutive empty frames
+/// can be suppressed at the C boundary (zero GCD wakeups when idle).
+void at_bridge_set_visualizer_active(bool active);
 
 /// Pure helper returning true if a touch sample is rejected as a resting palm under current params.
 bool at_bridge_is_palm_sample(const ATTouchSample * _Nullable sample, bool isMagicMouse);

@@ -21,13 +21,28 @@ public enum EventPoster {
         let location = CGEvent(source: nil)?.location ?? .zero
         guard let source = CGEventSource(stateID: .hidSystemState) else { return false }
 
-        func emit(down: CGEventType, up: CGEventType, button: CGMouseButton, clickState: Int64 = 1) -> Bool {
+        func emit(
+            down: CGEventType,
+            up: CGEventType,
+            button: CGMouseButton,
+            clickState: Int64 = 1,
+            flags: CGEventFlags = [],
+            buttonNumber: Int64? = nil
+        ) -> Bool {
             guard let evDown = CGEvent(mouseEventSource: source, mouseType: down, mouseCursorPosition: location, mouseButton: button),
                   let evUp = CGEvent(mouseEventSource: source, mouseType: up, mouseCursorPosition: location, mouseButton: button) else {
                 return false
             }
             evDown.setIntegerValueField(.mouseEventClickState, value: clickState)
             evUp.setIntegerValueField(.mouseEventClickState, value: clickState)
+            if let buttonNumber {
+                evDown.setIntegerValueField(.mouseEventButtonNumber, value: buttonNumber)
+                evUp.setIntegerValueField(.mouseEventButtonNumber, value: buttonNumber)
+            }
+            if !flags.isEmpty {
+                evDown.flags = flags
+                evUp.flags = flags
+            }
             evDown.setIntegerValueField(.eventSourceUserData, value: syntheticEventTag)
             evUp.setIntegerValueField(.eventSourceUserData, value: syntheticEventTag)
             evDown.post(tap: .cghidEventTap)
@@ -37,7 +52,7 @@ public enum EventPoster {
 
         switch kind {
         case .middle:
-            return emit(down: .otherMouseDown, up: .otherMouseUp, button: .center)
+            return emit(down: .otherMouseDown, up: .otherMouseUp, button: .center, buttonNumber: 2)
         case .right:
             return emit(down: .rightMouseDown, up: .rightMouseUp, button: .right)
         case .left:
@@ -46,7 +61,35 @@ public enum EventPoster {
             let first = emit(down: .leftMouseDown, up: .leftMouseUp, button: .left, clickState: 1)
             let second = emit(down: .leftMouseDown, up: .leftMouseUp, button: .left, clickState: 2)
             return first && second
+        case .tripleLeft:
+            let c1 = emit(down: .leftMouseDown, up: .leftMouseUp, button: .left, clickState: 1)
+            let c2 = emit(down: .leftMouseDown, up: .leftMouseUp, button: .left, clickState: 2)
+            let c3 = emit(down: .leftMouseDown, up: .leftMouseUp, button: .left, clickState: 3)
+            return c1 && c2 && c3
+        case .commandLeft:
+            return emit(down: .leftMouseDown, up: .leftMouseUp, button: .left, flags: .maskCommand)
+        case .backButton:
+            let btn = CGMouseButton(rawValue: 3) ?? .center
+            return emit(down: .otherMouseDown, up: .otherMouseUp, button: btn, buttonNumber: 3)
+        case .forwardButton:
+            let btn = CGMouseButton(rawValue: 4) ?? .center
+            return emit(down: .otherMouseDown, up: .otherMouseUp, button: btn, buttonNumber: 4)
         }
+    }
+
+    /// Synthesizes individual middle mouse down/drag/up events for `fn` + Left Click Middle-Click Drag.
+    @discardableResult
+    public static func postMiddleMousePhase(_ type: CGEventType, at location: CGPoint) -> Bool {
+        guard PermissionManager.isAccessibilityGranted(),
+              !SecurityContextGuard.isSecureInputActive(),
+              let source = CGEventSource(stateID: .hidSystemState),
+              let ev = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: location, mouseButton: .center) else {
+            return false
+        }
+        ev.setIntegerValueField(.mouseEventButtonNumber, value: 2)
+        ev.setIntegerValueField(.eventSourceUserData, value: syntheticEventTag)
+        ev.post(tap: .cghidEventTap)
+        return true
     }
 
     @discardableResult
@@ -79,10 +122,40 @@ public enum EventPoster {
         return true
     }
 
+    /// Types validated Unicode text directly via CGEvent without touching the system clipboard.
+    @discardableResult
+    public static func postTypeText(_ raw: String) -> Bool {
+        guard let safe = Action.validatedTypeText(raw),
+              PermissionManager.isAccessibilityGranted(),
+              !SecurityContextGuard.isSecureInputActive(),
+              let source = CGEventSource(stateID: .hidSystemState) else {
+            return false
+        }
+        let units = Array(safe.utf16)
+        let chunkSize = 16
+        var offset = 0
+        while offset < units.count {
+            let end = min(offset + chunkSize, units.count)
+            var slice = Array(units[offset..<end])
+            guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else {
+                return false
+            }
+            down.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
+            up.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
+            down.setIntegerValueField(.eventSourceUserData, value: syntheticEventTag)
+            up.setIntegerValueField(.eventSourceUserData, value: syntheticEventTag)
+            down.post(tap: .cghidEventTap)
+            up.post(tap: .cghidEventTap)
+            offset = end
+        }
+        return true
+    }
+
     @discardableResult
     public static func postBrowserAction(_ action: BrowserAction) -> Bool {
         // Standard macOS virtual key codes (US ANSI layout):
-        // T=17, W=13, Tab=48, [=33, ]=30
+        // F=3, W=13, R=15, T=17, ==24, -=27, 0=29, ]=30, [=33, L=37, N=45, Tab=48
         switch action {
         case .newTab:
             return postKeyboardShortcut(keyCode: 17, modifiers: [.command])
@@ -98,6 +171,22 @@ public enum EventPoster {
             return postKeyboardShortcut(keyCode: 33, modifiers: [.command])
         case .forward:
             return postKeyboardShortcut(keyCode: 30, modifiers: [.command])
+        case .reload:
+            return postKeyboardShortcut(keyCode: 15, modifiers: [.command])
+        case .focusAddressBar:
+            return postKeyboardShortcut(keyCode: 37, modifiers: [.command])
+        case .newWindow:
+            return postKeyboardShortcut(keyCode: 45, modifiers: [.command])
+        case .newPrivateWindow:
+            return postKeyboardShortcut(keyCode: 45, modifiers: [.command, .shift])
+        case .zoomIn:
+            return postKeyboardShortcut(keyCode: 24, modifiers: [.command])
+        case .zoomOut:
+            return postKeyboardShortcut(keyCode: 27, modifiers: [.command])
+        case .zoomReset:
+            return postKeyboardShortcut(keyCode: 29, modifiers: [.command])
+        case .findInPage:
+            return postKeyboardShortcut(keyCode: 3, modifiers: [.command])
         }
     }
 
@@ -111,14 +200,16 @@ public enum EventPoster {
         }
         let nxKeyType: Int
         switch action {
-        case .volumeUp:       nxKeyType = 0  // NX_KEYTYPE_SOUND_UP
-        case .volumeDown:     nxKeyType = 1  // NX_KEYTYPE_SOUND_DOWN
-        case .brightnessUp:   nxKeyType = 2  // NX_KEYTYPE_BRIGHTNESS_UP
-        case .brightnessDown: nxKeyType = 3  // NX_KEYTYPE_BRIGHTNESS_DOWN
-        case .mute:           nxKeyType = 7  // NX_KEYTYPE_MUTE
-        case .playPause:      nxKeyType = 16 // NX_KEYTYPE_PLAY
-        case .nextTrack:      nxKeyType = 17 // NX_KEYTYPE_NEXT
-        case .previousTrack:  nxKeyType = 18 // NX_KEYTYPE_PREVIOUS
+        case .volumeUp:               nxKeyType = 0  // NX_KEYTYPE_SOUND_UP
+        case .volumeDown:             nxKeyType = 1  // NX_KEYTYPE_SOUND_DOWN
+        case .brightnessUp:           nxKeyType = 2  // NX_KEYTYPE_BRIGHTNESS_UP
+        case .brightnessDown:         nxKeyType = 3  // NX_KEYTYPE_BRIGHTNESS_DOWN
+        case .mute:                   nxKeyType = 7  // NX_KEYTYPE_MUTE
+        case .playPause:              nxKeyType = 16 // NX_KEYTYPE_PLAY
+        case .nextTrack:              nxKeyType = 17 // NX_KEYTYPE_NEXT
+        case .previousTrack:          nxKeyType = 18 // NX_KEYTYPE_PREVIOUS
+        case .keyboardBrightnessUp:   nxKeyType = 21 // NX_KEYTYPE_ILLUMINATION_UP
+        case .keyboardBrightnessDown: nxKeyType = 22 // NX_KEYTYPE_ILLUMINATION_DOWN
         }
 
         func send(keyDown: Bool) -> Bool {
@@ -157,7 +248,6 @@ public enum EventPoster {
             if at_coredock_send_notification("com.apple.expose.awake") {
                 return true
             }
-            // Safe public fallback when optional private symbol is unavailable
             let mcURL = URL(fileURLWithPath: "/System/Applications/Mission Control.app")
             if FileManager.default.fileExists(atPath: mcURL.path) {
                 NSWorkspace.shared.openApplication(at: mcURL, configuration: NSWorkspace.OpenConfiguration())
@@ -171,8 +261,51 @@ public enum EventPoster {
         case .showDesktop:
             return at_coredock_send_notification("com.apple.showdesktop.awake")
 
+        case .launchpad:
+            if at_coredock_send_notification("com.apple.launchpad.toggle") {
+                return true
+            }
+            let lpURL = URL(fileURLWithPath: "/System/Applications/Launchpad.app")
+            if FileManager.default.fileExists(atPath: lpURL.path) {
+                NSWorkspace.shared.openApplication(at: lpURL, configuration: NSWorkspace.OpenConfiguration())
+                return true
+            }
+            return false
+
+        case .moveLeftSpace:
+            // Standard macOS Move Left a Space: Ctrl+Left (123)
+            return postKeyboardShortcut(keyCode: 123, modifiers: [.control])
+
+        case .moveRightSpace:
+            // Standard macOS Move Right a Space: Ctrl+Right (124)
+            return postKeyboardShortcut(keyCode: 124, modifiers: [.control])
+
+        case .spotlight:
+            // Standard macOS Spotlight: Cmd+Space (49)
+            return postKeyboardShortcut(keyCode: 49, modifiers: [.command])
+
+        case .notificationCenter:
+            // Click menu bar clock item via Accessibility on ControlCenter (public AX API, no private IPC)
+            return triggerNotificationCenterClock()
+
+        case .screenshotSelection:
+            // Standard macOS Screenshot Selection: Shift+Cmd+4 (21)
+            return postKeyboardShortcut(keyCode: 21, modifiers: [.shift, .command])
+
+        case .screenshotFull:
+            // Standard macOS Screenshot Full Screen: Shift+Cmd+3 (20)
+            return postKeyboardShortcut(keyCode: 20, modifiers: [.shift, .command])
+
+        case .emojiPicker:
+            // Standard macOS Emoji & Symbols: Ctrl+Cmd+Space (49)
+            return postKeyboardShortcut(keyCode: 49, modifiers: [.control, .command])
+
+        case .toggleDock:
+            // Standard macOS Show/Hide Dock: Opt+Cmd+D (2)
+            return postKeyboardShortcut(keyCode: 2, modifiers: [.option, .command])
+
         case .lockScreen:
-            // Standard macOS shortcut: Ctrl+Cmd+Q (kVK_ANSI_Q = 12)
+            // Standard macOS Lock Screen: Ctrl+Cmd+Q (12)
             return postKeyboardShortcut(keyCode: 12, modifiers: [.control, .command])
 
         case .hideFrontApp:
@@ -195,5 +328,42 @@ public enum EventPoster {
             }
             return app.terminate()
         }
+    }
+
+    @MainActor
+    private static func triggerNotificationCenterClock() -> Bool {
+        guard PermissionManager.isAccessibilityGranted(),
+              !SecurityContextGuard.isSecureInputActive() else {
+            return false
+        }
+        guard let ccApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.controlcenter").first else {
+            return false
+        }
+        let appElem = AXUIElementCreateApplication(ccApp.processIdentifier)
+        AXUIElementSetMessagingTimeout(appElem, 0.5)
+        var extrasRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appElem, "AXExtrasMenuBar" as CFString, &extrasRef) == .success,
+              let extrasObj = extrasRef,
+              CFGetTypeID(extrasObj) == AXUIElementGetTypeID() else {
+            return false
+        }
+        let menuBar = unsafeDowncast(extrasObj as AnyObject, to: AXUIElement.self)
+        AXUIElementSetMessagingTimeout(menuBar, 0.5)
+        var childrenRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(menuBar, "AXChildren" as CFString, &childrenRef) == .success,
+              let children = childrenRef as? [AnyObject] else {
+            return false
+        }
+        for child in children {
+            guard CFGetTypeID(child) == AXUIElementGetTypeID() else { continue }
+            let elem = unsafeDowncast(child, to: AXUIElement.self)
+            var idRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(elem, "AXIdentifier" as CFString, &idRef) == .success,
+               let idStr = idRef as? String,
+               idStr.localizedCaseInsensitiveContains("clock") {
+                return AXUIElementPerformAction(elem, "AXPress" as CFString) == .success
+            }
+        }
+        return false
     }
 }

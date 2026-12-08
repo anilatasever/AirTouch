@@ -6,7 +6,9 @@ import Foundation
 import Observation
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case gestures
+    case trackpad
+    case magicMouse
+    case mouse
     case windows
     case visualizer
     case general
@@ -18,6 +20,12 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 @MainActor
 @Observable
 final class AppState {
+    private static let shortTimeFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.timeStyle = .short
+        return fmt
+    }()
+
     let session = MultitouchSession()
     let executor = ActionExecutor()
     let hud = HUDWindowController()
@@ -31,14 +39,18 @@ final class AppState {
     var pauseMode: PauseMode = .active
     var accessibilityGranted: Bool = PermissionManager.isAccessibilityGranted()
     var secureInputActive: Bool = SecurityContextGuard.isSecureInputActive()
+    var activeHotkeyCount: Int = 0
+    var lastExternalApp: FrontmostAppSnapshot?
     var lastTrigger: TriggerEventSummary?
     var visualizerSnapshot: VisualizerSnapshot?
-    var selectedTab: SettingsTab = .gestures
+    var selectedTab: SettingsTab = .trackpad
     var importAlertMessage: String?
+    var pendingImportConfig: AirTouchConfig?
 
     init() {
         self.config = session.getConfig()
         self.systemPreferences = session.getSystemPreferences()
+        self.lastExternalApp = session.getLastExternalApp()
         session.attachActionExecutor(executor)
         session.setCallbacks(
             onTrigger: { [weak self] summary in
@@ -83,6 +95,10 @@ final class AppState {
         }
     }
 
+    func resetVisualizerCalibration() {
+        session.resetVisualizerBounds()
+    }
+
     func saveConfig(_ updated: AirTouchConfig) {
         do {
             try updated.validate()
@@ -94,7 +110,10 @@ final class AppState {
     }
 
     func resetDefaults() {
-        saveConfig(.defaultConfig())
+        let preferEnglish = !(Locale.preferredLanguages.first?.lowercased().hasPrefix("tr") ?? true)
+        var fresh = AirTouchConfig.defaultConfig(preferEnglish: preferEnglish)
+        fresh.launchAtLogin = LaunchAtLoginManager.isEnabled
+        saveConfig(fresh)
     }
 
     func setPauseMode(_ mode: PauseMode) {
@@ -116,6 +135,44 @@ final class AppState {
         }
     }
 
+    func toggleIgnoreApp(_ bundleID: String) {
+        guard let safe = Action.validatedBundleID(bundleID) else { return }
+        var updated = config
+        if updated.excludedAppBundleIDs.contains(safe) {
+            updated.excludedAppBundleIDs.removeAll { $0 == safe }
+        } else {
+            updated.excludedAppBundleIDs.append(safe)
+        }
+        saveConfig(updated)
+    }
+
+    func testAction(_ action: Action) {
+        let targetPID: pid_t?
+        if case .window = action {
+            targetPID = lastExternalApp?.processID
+        } else {
+            targetPID = nil
+        }
+        let ok = executor.execute(
+            action,
+            windowGap: config.sensitivity.windowGap,
+            repeatedSnapCycling: config.repeatedSnapCyclingEnabled,
+            targetWindowPID: targetPID
+        )
+        if ok && config.hudFeedbackEnabled {
+            hud.show(
+                symbolName: L10n.symbolName(for: action),
+                title: L10n.hudLabel(for: action)
+            )
+        }
+    }
+
+    func openTrackpadSystemSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Trackpad-Settings.extension") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
     func exportConfig() {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.json]
@@ -128,7 +185,7 @@ final class AppState {
         }
     }
 
-    func importConfig() {
+    func beginImportConfig() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
         panel.allowsMultipleSelection = false
@@ -139,16 +196,53 @@ final class AppState {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             var imported = try ConfigStore.importFile(from: url)
-            // Preserve local login-item preference; imported profiles cannot alter Launch at Login
             imported.launchAtLogin = LaunchAtLoginManager.isEnabled
-            let hasLockedRules = imported.rules.contains { $0.requiresManualConfirmation }
-            saveConfig(imported)
+            pendingImportConfig = imported
+        } catch {
+            importAlertMessage = "\(error)"
+        }
+    }
+
+    func applyPendingImport(merge: Bool) {
+        guard let imported = pendingImportConfig else { return }
+        pendingImportConfig = nil
+        do {
+            let finalConfig: AirTouchConfig
+            if merge {
+                finalConfig = try ConfigStore.mergeImported(imported, into: config)
+            } else {
+                var replaced = imported
+                replaced.launchAtLogin = LaunchAtLoginManager.isEnabled
+                finalConfig = replaced
+            }
+            let hasLockedRules = finalConfig.rules.contains { $0.requiresManualConfirmation }
+            saveConfig(finalConfig)
             if hasLockedRules {
                 importAlertMessage = L10n.tr("general.importShortcutNotice")
             }
         } catch {
             importAlertMessage = "\(error)"
         }
+    }
+
+    func activeRuleCount(for deviceKind: DeviceKind) -> Int {
+        config.rules.filter {
+            $0.trigger.deviceKind == deviceKind &&
+            $0.isEnabled &&
+            !$0.requiresManualConfirmation &&
+            ConflictDetector.evaluate(trigger: $0.trigger, preferences: systemPreferences).severity != .locked
+        }.count
+    }
+
+    func totalRuleCount(for deviceKind: DeviceKind) -> Int {
+        config.rules.filter { $0.trigger.deviceKind == deviceKind }.count
+    }
+
+    var isHealthyRunning: Bool {
+        accessibilityGranted &&
+        bridgeStatus == ATBridgeStatusRunning &&
+        !pauseMode.isPaused &&
+        !secureInputActive
     }
 
     var statusHeadline: String {
@@ -174,9 +268,7 @@ final class AppState {
         case .pausedIndefinitely:
             return L10n.tr("status.paused")
         case .pausedUntil(let date):
-            let fmt = DateFormatter()
-            fmt.timeStyle = .short
-            return L10n.format("status.pausedUntil", fmt.string(from: date))
+            return L10n.format("status.pausedUntil", Self.shortTimeFormatter.string(from: date))
         }
     }
 
@@ -210,6 +302,8 @@ final class AppState {
         systemPreferences = session.getSystemPreferences()
         pauseMode = session.getPauseMode()
         lastTrigger = session.getLastTrigger()
+        activeHotkeyCount = session.getActiveHotkeyCount()
+        lastExternalApp = session.getLastExternalApp()
         accessibilityGranted = PermissionManager.isAccessibilityGranted()
         secureInputActive = SecurityContextGuard.isSecureInputActive()
         if let saveErr = session.consumeConfigSaveError(), importAlertMessage == nil {

@@ -64,6 +64,9 @@ typedef struct {
     ATDeviceInfo info;
     bool isMagicMouse;
     _Atomic int32_t activeFingers;
+    _Atomic uint32_t centroidXBits;
+    _Atomic uint32_t centroidYBits;
+    _Atomic bool lastFrameEmpty;
 } ATDeviceSlot;
 
 static os_unfair_lock g_lifecycle_lock = OS_UNFAIR_LOCK_INIT;
@@ -87,10 +90,17 @@ static _Atomic int32_t g_atomic_active_fingers = 0;
 static _Atomic int32_t g_atomic_trackpad_fingers = 0;
 static _Atomic int32_t g_atomic_mouse_fingers = 0;
 static _Atomic uint64_t g_atomic_last_device_id = 0;
+static _Atomic uint64_t g_atomic_trackpad_device_id = 0;
+static _Atomic uint64_t g_atomic_mouse_device_id = 0;
 static _Atomic int32_t g_atomic_last_family_id = 0;
 static _Atomic bool g_atomic_last_is_built_in = true;
-static _Atomic uint32_t g_atomic_last_centroid_x_bits = 0;
-static _Atomic uint32_t g_atomic_last_centroid_y_bits = 0;
+static _Atomic bool g_atomic_last_is_magic_mouse = false;
+static _Atomic uint32_t g_atomic_last_centroid_x_bits = 0x3F000000u; // 0.5f
+static _Atomic uint32_t g_atomic_last_centroid_y_bits = 0x3F000000u; // 0.5f
+static _Atomic uint32_t g_atomic_tp_centroid_x_bits = 0x3F000000u;
+static _Atomic uint32_t g_atomic_tp_centroid_y_bits = 0x3F000000u;
+static _Atomic uint32_t g_atomic_mm_centroid_x_bits = 0x3F000000u;
+static _Atomic uint32_t g_atomic_mm_centroid_y_bits = 0x3F000000u;
 static _Atomic uint64_t g_atomic_last_click_ns = 0;
 
 // Lock-free atomic palm rejection thresholds mirrored from PalmRejectionConfig for ClickTap
@@ -98,6 +108,7 @@ static _Atomic bool g_palm_enabled = true;
 static _Atomic uint32_t g_palm_max_major_bits = 0x41B00000u; // 22.0f
 static _Atomic uint32_t g_palm_max_minor_bits = 0x41800000u; // 16.0f
 static _Atomic uint32_t g_palm_edge_width_bits = 0x3D75C28Fu; // 0.06f
+static _Atomic bool g_visualizer_active = false;
 
 static inline uint32_t float_to_bits(float v) {
     uint32_t bits = 0;
@@ -247,6 +258,10 @@ bool at_bridge_validate_and_convert(
     return true;
 }
 
+void at_bridge_set_visualizer_active(bool active) {
+    atomic_store_explicit(&g_visualizer_active, active, memory_order_release);
+}
+
 void at_bridge_set_palm_filter(ATPalmFilterParams params) {
     if (!isfinite(params.maxMajorAxis) || params.maxMajorAxis < 6.0f || params.maxMajorAxis > 80.0f) {
         return;
@@ -371,17 +386,38 @@ static int mt_contact_callback(
     float cx = activeCount > 0 ? (sumX / (float)activeCount) : 0.5f;
     float cy = activeCount > 0 ? (sumY / (float)activeCount) : 0.5f;
 
-    // Update per-slot active finger count so multiple connected trackpads/mice never overwrite each other
+    // Update per-slot active finger count & centroid so multiple connected trackpads/mice never overwrite each other
+    uint32_t cxBits = float_to_bits(cx);
+    uint32_t cyBits = float_to_bits(cy);
+    atomic_store_explicit(&g_slots[matchedSlot].centroidXBits, cxBits, memory_order_release);
+    atomic_store_explicit(&g_slots[matchedSlot].centroidYBits, cyBits, memory_order_release);
     atomic_store_explicit(&g_slots[matchedSlot].activeFingers, activeCount, memory_order_release);
 
     int32_t maxTrackpad = 0;
     int32_t maxMouse = 0;
+    uint64_t tpDeviceID = 0;
+    uint64_t mmDeviceID = 0;
+    uint32_t tpXBits = 0x3F000000u;
+    uint32_t tpYBits = 0x3F000000u;
+    uint32_t mmXBits = 0x3F000000u;
+    uint32_t mmYBits = 0x3F000000u;
+
     for (int32_t i = 0; i < slotCount; i++) {
         int32_t c = atomic_load_explicit(&g_slots[i].activeFingers, memory_order_acquire);
         if (g_slots[i].isMagicMouse) {
-            if (c > maxMouse) { maxMouse = c; }
+            if (c > maxMouse) {
+                maxMouse = c;
+                mmDeviceID = g_slots[i].info.deviceID;
+                mmXBits = atomic_load_explicit(&g_slots[i].centroidXBits, memory_order_acquire);
+                mmYBits = atomic_load_explicit(&g_slots[i].centroidYBits, memory_order_acquire);
+            }
         } else {
-            if (c > maxTrackpad) { maxTrackpad = c; }
+            if (c > maxTrackpad) {
+                maxTrackpad = c;
+                tpDeviceID = g_slots[i].info.deviceID;
+                tpXBits = atomic_load_explicit(&g_slots[i].centroidXBits, memory_order_acquire);
+                tpYBits = atomic_load_explicit(&g_slots[i].centroidYBits, memory_order_acquire);
+            }
         }
     }
 
@@ -394,17 +430,32 @@ static int mt_contact_callback(
     atomic_store_explicit(&g_atomic_mouse_fingers, maxMouse, memory_order_relaxed);
     atomic_store_explicit(&g_atomic_trackpad_fingers, maxTrackpad, memory_order_relaxed);
     atomic_store_explicit(&g_atomic_last_device_id, matchedInfo.deviceID, memory_order_relaxed);
+    atomic_store_explicit(&g_atomic_trackpad_device_id, tpDeviceID, memory_order_relaxed);
+    atomic_store_explicit(&g_atomic_mouse_device_id, mmDeviceID, memory_order_relaxed);
     atomic_store_explicit(&g_atomic_last_family_id, matchedInfo.familyID, memory_order_relaxed);
     atomic_store_explicit(&g_atomic_last_is_built_in, matchedInfo.isBuiltIn, memory_order_relaxed);
-    atomic_store_explicit(&g_atomic_last_centroid_x_bits, float_to_bits(cx), memory_order_relaxed);
-    atomic_store_explicit(&g_atomic_last_centroid_y_bits, float_to_bits(cy), memory_order_relaxed);
+    atomic_store_explicit(&g_atomic_last_is_magic_mouse, isMouse, memory_order_relaxed);
+    atomic_store_explicit(&g_atomic_last_centroid_x_bits, cxBits, memory_order_relaxed);
+    atomic_store_explicit(&g_atomic_last_centroid_y_bits, cyBits, memory_order_relaxed);
+    atomic_store_explicit(&g_atomic_tp_centroid_x_bits, tpXBits, memory_order_relaxed);
+    atomic_store_explicit(&g_atomic_tp_centroid_y_bits, tpYBits, memory_order_relaxed);
+    atomic_store_explicit(&g_atomic_mm_centroid_x_bits, mmXBits, memory_order_relaxed);
+    atomic_store_explicit(&g_atomic_mm_centroid_y_bits, mmYBits, memory_order_relaxed);
     atomic_store_explicit(&g_snapshot_seq, seq + 2u, memory_order_release);
     os_unfair_lock_unlock(&g_snapshot_write_lock);
 
-    ATFrameHandler fh = atomic_load_explicit(&g_frame_handler, memory_order_acquire);
-    void *ctx = atomic_load_explicit(&g_handler_context, memory_order_acquire);
-    if (fh) {
-        fh(&frame, ctx);
+    // Suppress redundant consecutive empty frames at the C boundary when Visualizer is closed
+    // (always forwards the first empty frame so finger-lift taps recognize with 0ms delay).
+    bool isEmptyFrame = (frame.count == 0);
+    bool wasEmptyFrame = atomic_exchange_explicit(&g_slots[matchedSlot].lastFrameEmpty, isEmptyFrame, memory_order_acq_rel);
+    bool visOpen = atomic_load_explicit(&g_visualizer_active, memory_order_acquire);
+
+    if (!(isEmptyFrame && wasEmptyFrame && !visOpen)) {
+        ATFrameHandler fh = atomic_load_explicit(&g_frame_handler, memory_order_acquire);
+        void *ctx = atomic_load_explicit(&g_handler_context, memory_order_acquire);
+        if (fh) {
+            fh(&frame, ctx);
+        }
     }
 
     atomic_fetch_sub_explicit(&g_in_flight_callbacks, 1, memory_order_acq_rel);
@@ -460,6 +511,12 @@ static void stop_devices_locked(void) {
     atomic_store_explicit(&g_atomic_active_fingers, 0, memory_order_relaxed);
     atomic_store_explicit(&g_atomic_trackpad_fingers, 0, memory_order_relaxed);
     atomic_store_explicit(&g_atomic_mouse_fingers, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_atomic_trackpad_device_id, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_atomic_mouse_device_id, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_atomic_tp_centroid_x_bits, 0x3F000000u, memory_order_relaxed);
+    atomic_store_explicit(&g_atomic_tp_centroid_y_bits, 0x3F000000u, memory_order_relaxed);
+    atomic_store_explicit(&g_atomic_mm_centroid_x_bits, 0x3F000000u, memory_order_relaxed);
+    atomic_store_explicit(&g_atomic_mm_centroid_y_bits, 0x3F000000u, memory_order_relaxed);
     atomic_store_explicit(&g_snapshot_seq, seq + 2u, memory_order_release);
     os_unfair_lock_unlock(&g_snapshot_write_lock);
     atomic_store_explicit(&g_consecutive_invalid_frames, 0, memory_order_release);
@@ -525,6 +582,9 @@ static ATBridgeStatus start_devices_locked(void) {
         g_slots[attached].info = info;
         g_slots[attached].isMagicMouse = classify_is_magic_mouse(&info);
         atomic_store_explicit(&g_slots[attached].activeFingers, 0, memory_order_relaxed);
+        atomic_store_explicit(&g_slots[attached].centroidXBits, 0x3F000000u, memory_order_relaxed);
+        atomic_store_explicit(&g_slots[attached].centroidYBits, 0x3F000000u, memory_order_relaxed);
+        atomic_store_explicit(&g_slots[attached].lastFrameEmpty, true, memory_order_relaxed);
         attached++;
     }
 
@@ -621,10 +681,17 @@ ATAtomicTouchSnapshot at_bridge_get_atomic_snapshot(void) {
         snap.trackpadActiveFingers = atomic_load_explicit(&g_atomic_trackpad_fingers, memory_order_relaxed);
         snap.magicMouseActiveFingers = atomic_load_explicit(&g_atomic_mouse_fingers, memory_order_relaxed);
         snap.lastDeviceID = atomic_load_explicit(&g_atomic_last_device_id, memory_order_relaxed);
+        snap.trackpadLastDeviceID = atomic_load_explicit(&g_atomic_trackpad_device_id, memory_order_relaxed);
+        snap.magicMouseLastDeviceID = atomic_load_explicit(&g_atomic_mouse_device_id, memory_order_relaxed);
         snap.lastFamilyID = atomic_load_explicit(&g_atomic_last_family_id, memory_order_relaxed);
         snap.lastIsBuiltIn = atomic_load_explicit(&g_atomic_last_is_built_in, memory_order_relaxed);
+        snap.lastIsMagicMouse = atomic_load_explicit(&g_atomic_last_is_magic_mouse, memory_order_relaxed);
         snap.lastCentroidX = bits_to_float(atomic_load_explicit(&g_atomic_last_centroid_x_bits, memory_order_relaxed));
         snap.lastCentroidY = bits_to_float(atomic_load_explicit(&g_atomic_last_centroid_y_bits, memory_order_relaxed));
+        snap.trackpadCentroidX = bits_to_float(atomic_load_explicit(&g_atomic_tp_centroid_x_bits, memory_order_relaxed));
+        snap.trackpadCentroidY = bits_to_float(atomic_load_explicit(&g_atomic_tp_centroid_y_bits, memory_order_relaxed));
+        snap.magicMouseCentroidX = bits_to_float(atomic_load_explicit(&g_atomic_mm_centroid_x_bits, memory_order_relaxed));
+        snap.magicMouseCentroidY = bits_to_float(atomic_load_explicit(&g_atomic_mm_centroid_y_bits, memory_order_relaxed));
         atomic_thread_fence(memory_order_acquire);
         uint32_t seq2 = atomic_load_explicit(&g_snapshot_seq, memory_order_acquire);
         if (seq1 == seq2) {
@@ -685,10 +752,11 @@ bool at_coredock_send_notification(const char *notificationName) {
     if (!notificationName || notificationName[0] == '\0') {
         return false;
     }
-    // Allowlist strictly the 3 supported Dock notifications
+    // Allowlist strictly the 4 supported Dock notifications
     if (strcmp(notificationName, "com.apple.expose.awake") != 0 &&
         strcmp(notificationName, "com.apple.expose.front.awake") != 0 &&
-        strcmp(notificationName, "com.apple.showdesktop.awake") != 0) {
+        strcmp(notificationName, "com.apple.showdesktop.awake") != 0 &&
+        strcmp(notificationName, "com.apple.launchpad.toggle") != 0) {
         return false;
     }
     FnCoreDockSendNotification fn = resolve_coredock_fn();

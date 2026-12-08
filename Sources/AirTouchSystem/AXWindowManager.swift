@@ -10,10 +10,15 @@ public final class AXWindowManager {
     public init() {}
 
     @discardableResult
-    public func perform(_ action: WindowAction, gap: Double = 0.0) -> Bool {
+    public func perform(
+        _ action: WindowAction,
+        gap: Double = 0.0,
+        repeatedCycling: Bool = false,
+        targetPID: pid_t? = nil
+    ) -> Bool {
         guard PermissionManager.isAccessibilityGranted() else { return false }
         guard !SecurityContextGuard.isSecureInputActive() else { return false }
-        guard let (appElem, winElem, winKey) = focusedWindow() else { return false }
+        guard let (appElem, winElem, winKey) = resolveTargetWindow(targetPID: targetPID) else { return false }
 
         switch action {
         case .minimize:
@@ -49,8 +54,11 @@ public final class AXWindowManager {
         default:
             guard let currentRect = readAXRect(of: winElem) else { return false }
             let screens = currentScreenDescriptors()
+            let effectiveAction = repeatedCycling
+                ? WindowGeometry.cycledAction(for: action, currentWindowAXRect: currentRect, screens: screens, gap: gap)
+                : action
             guard let target = WindowGeometry.targetAXRect(
-                for: action,
+                for: effectiveAction,
                 currentWindowAXRect: currentRect,
                 screens: screens,
                 gap: gap
@@ -63,6 +71,40 @@ public final class AXWindowManager {
                 return true
             }
             return false
+        }
+    }
+
+    /// Reads the current focused external window's AX frame (used to verify genuine window dragging in Drag-to-Snap).
+    public func focusedExternalWindowRect() -> (key: String, rect: Rect2D)? {
+        guard PermissionManager.isAccessibilityGranted(),
+              !SecurityContextGuard.isSecureInputActive(),
+              let (_, winElem, key) = resolveTargetWindow(targetPID: nil),
+              let rect = readAXRect(of: winElem) else {
+            return nil
+        }
+        return (key, rect)
+    }
+
+    public func currentScreenDescriptors() -> [ScreenDescriptor] {
+        NSScreen.screens.enumerated().map { idx, screen in
+            let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? UInt32(idx)
+            let isPrimary = screen.frame.origin == .zero
+            return ScreenDescriptor(
+                id: id,
+                fullFrameAppKit: Rect2D(
+                    x: screen.frame.origin.x,
+                    y: screen.frame.origin.y,
+                    width: screen.frame.size.width,
+                    height: screen.frame.size.height
+                ),
+                visibleFrameAppKit: Rect2D(
+                    x: screen.visibleFrame.origin.x,
+                    y: screen.visibleFrame.origin.y,
+                    width: screen.visibleFrame.size.width,
+                    height: screen.visibleFrame.size.height
+                ),
+                isPrimary: isPrimary
+            )
         }
     }
 
@@ -94,34 +136,43 @@ public final class AXWindowManager {
         return CFBooleanGetValue(cfBool)
     }
 
-    private func focusedWindow() -> (AXUIElement, AXUIElement, String)? {
-        // Do NOT call AXUIElementSetMessagingTimeout on `systemWide`, because macOS treats that as a
-        // process-global default timeout. Apply per-element timeouts only on appElem/winElem so slow
-        // Electron/Chrome apps have 1.0s headroom while still preventing 6s UI hangs.
-        let systemWide = AXUIElementCreateSystemWide()
-
-        var appRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(systemWide, "AXFocusedApplication" as CFString, &appRef) == .success,
-              let appElem = Self.asAXUIElement(appRef) else {
-            return nil
-        }
-        AXUIElementSetMessagingTimeout(appElem, 1.0)
-
+    private func resolveTargetWindow(targetPID: pid_t?) -> (AXUIElement, AXUIElement, String)? {
+        let appElem: AXUIElement
         var pid: pid_t = 0
-        AXUIElementGetPid(appElem, &pid)
-        let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
-        guard SecurityContextGuard.canManipulateApplication(bundleID: bundleID, pid: pid) else {
-            return nil
+
+        if let explicitPID = targetPID {
+            pid = explicitPID
+            let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+            guard SecurityContextGuard.canManipulateApplication(bundleID: bundleID, pid: pid) else {
+                return nil
+            }
+            appElem = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(appElem, 1.0)
+        } else {
+            let systemWide = AXUIElementCreateSystemWide()
+            var appRef: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(systemWide, "AXFocusedApplication" as CFString, &appRef) == .success,
+                  let focused = Self.asAXUIElement(appRef) else {
+                return nil
+            }
+            AXUIElementSetMessagingTimeout(focused, 1.0)
+            AXUIElementGetPid(focused, &pid)
+            let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+            guard SecurityContextGuard.canManipulateApplication(bundleID: bundleID, pid: pid) else {
+                return nil
+            }
+            appElem = focused
         }
 
         var winRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(appElem, "AXFocusedWindow" as CFString, &winRef) == .success,
-              let winElem = Self.asAXUIElement(winRef) else {
+        if AXUIElementCopyAttributeValue(appElem, "AXFocusedWindow" as CFString, &winRef) != .success {
+            _ = AXUIElementCopyAttributeValue(appElem, "AXMainWindow" as CFString, &winRef)
+        }
+        guard let winElem = Self.asAXUIElement(winRef) else {
             return nil
         }
         AXUIElementSetMessagingTimeout(winElem, 1.0)
 
-        // Key by PID + CFHash(winElem) — stable across browser tab changes and retains ZERO private window titles in RAM
         let key = "\(pid):\(CFHash(winElem))"
         return (appElem, winElem, key)
     }
@@ -174,33 +225,9 @@ public final class AXWindowManager {
             return false
         }
 
-        // 2-stage cross-monitor move: Position -> Size -> Position
         let p1 = AXUIElementSetAttributeValue(window, "AXPosition" as CFString, posVal)
         let s1 = AXUIElementSetAttributeValue(window, "AXSize" as CFString, sizeVal)
         let p2 = AXUIElementSetAttributeValue(window, "AXPosition" as CFString, posVal)
         return p1 == .success || s1 == .success || p2 == .success
-    }
-
-    private func currentScreenDescriptors() -> [ScreenDescriptor] {
-        NSScreen.screens.enumerated().map { idx, screen in
-            let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? UInt32(idx)
-            let isPrimary = screen.frame.origin == .zero
-            return ScreenDescriptor(
-                id: id,
-                fullFrameAppKit: Rect2D(
-                    x: screen.frame.origin.x,
-                    y: screen.frame.origin.y,
-                    width: screen.frame.size.width,
-                    height: screen.frame.size.height
-                ),
-                visibleFrameAppKit: Rect2D(
-                    x: screen.visibleFrame.origin.x,
-                    y: screen.visibleFrame.origin.y,
-                    width: screen.visibleFrame.size.width,
-                    height: screen.visibleFrame.size.height
-                ),
-                isPrimary: isPrimary
-            )
-        }
     }
 }

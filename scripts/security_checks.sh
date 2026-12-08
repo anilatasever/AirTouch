@@ -176,11 +176,17 @@ else
     pass "Zero group/world-writable files in AirTouch.app bundle"
 fi
 
-# 12. Verify Info.plist has no URL schemes, AppleScript, or unexpected privacy usage keys
+# 12. Verify Info.plist has no URL schemes, AppleScript, or unexpected privacy usage keys, and AppIcon is bundled
 if grep -qE "CFBundleURLTypes|NSAppleScriptEnabled|NSCameraUsageDescription|NSMicrophoneUsageDescription|NSAppleEventsUsageDescription" "$APP_BUNDLE/Contents/Info.plist"; then
     fail "Unexpected external entry point or unneeded usage key in Info.plist"
 else
     pass "Info.plist has no URL schemes, AppleScript, or unneeded privacy entry points"
+fi
+
+if [[ -f "$APP_BUNDLE/Contents/Resources/AppIcon.icns" ]] && grep -q "<string>AppIcon</string>" "$APP_BUNDLE/Contents/Info.plist"; then
+    pass "Custom AppIcon.icns bundled and referenced in Info.plist"
+else
+    fail "Missing AppIcon.icns or CFBundleIconFile entry in Info.plist"
 fi
 
 if strings "$BIN_PATH" | grep -q "/Users/"; then

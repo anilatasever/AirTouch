@@ -11,6 +11,11 @@ public struct GestureEngine: Sendable {
         self.sensitivity = sensitivity
     }
 
+    /// True if any device tracker is currently tracking touches or cooling down.
+    public var hasActiveSession: Bool {
+        devices.hasActiveSession
+    }
+
     public mutating func reset() {
         devices.resetAll()
     }
@@ -42,6 +47,15 @@ private struct FixedDeviceTrackerTable: Sendable {
     private var d5 = DeviceTrackerSlot()
     private var d6 = DeviceTrackerSlot()
     private var d7 = DeviceTrackerSlot()
+
+    var hasActiveSession: Bool {
+        for i in 0..<Self.capacity where self[i].inUse {
+            if !self[i].tracker.isIdle {
+                return true
+            }
+        }
+        return false
+    }
 
     subscript(index: Int) -> DeviceTrackerSlot {
         get {
@@ -147,6 +161,8 @@ private struct TrackedFinger: Sendable {
     var startY: Float = 0
     var currentX: Float = 0
     var currentY: Float = 0
+    var baselineAngle: Float = 0
+    var baselineRadius: Float = 0
     var startTime: Double = 0
     var maxDisplacement: Float = 0
     var active: Bool = false
@@ -267,7 +283,7 @@ private struct DeviceGestureTracker: Sendable {
     var typingSuppressedSession: Bool = false
     var palmDroppedDuringSession: Bool = false
 
-    // Steady-count baseline (used for Swipe, Pinch, Hold)
+    // Steady-count baseline (used for Swipe, Pinch, Rotate, Hold)
     var baselineFingerCount: Int = 0
     var baselineStartTime: Double = 0
     var baselineCentroidX: Float = 0
@@ -285,6 +301,11 @@ private struct DeviceGestureTracker: Sendable {
 
     init(deviceKind: DeviceKind) {
         self.deviceKind = deviceKind
+    }
+
+    var isIdle: Bool {
+        if case .idle = state { return true }
+        return false
     }
 
     mutating func reset() {
@@ -407,6 +428,8 @@ private struct DeviceGestureTracker: Sendable {
                     startY: pt.y,
                     currentX: pt.x,
                     currentY: pt.y,
+                    baselineAngle: 0,
+                    baselineRadius: 0,
                     startTime: ts,
                     maxDisplacement: 0,
                     active: true,
@@ -451,11 +474,11 @@ private struct DeviceGestureTracker: Sendable {
         }
         let spread = activeCount >= 2 ? spreadSum / Float(activeCount) : 0
 
-        // 1. Check TipTap completion (tapping finger lifted while 1 or 2 resting fingers remain down)
+        // 1. Check TipTap completion (tapping finger lifted while 1..3 resting fingers remain down)
         if liftedTipTap && activeCount >= 1 && !didPhysicalClick && !typingSuppressedSession && !palmDroppedDuringSession {
             let tapDuration = ts - tipTapTapStartTime
             let validRestingCount: Bool = (deviceKind == .trackpad)
-                ? (restingCandidateCount == 1 || restingCandidateCount == 2)
+                ? (restingCandidateCount >= 1 && restingCandidateCount <= 3)
                 : (restingCandidateCount == 1)
 
             // Re-verify resting fingers remained still (prevents mini 2-finger scroll from false-triggering TipTap)
@@ -494,17 +517,17 @@ private struct DeviceGestureTracker: Sendable {
                 }
             }
         } else if newlyAddedCount == 1 {
-            // Check if 1 or 2 other fingers have been steadily resting before this new finger landed
+            // Check if 1..3 other fingers have been steadily resting >= 75ms before this new finger landed
             var steadyCount = 0
             var steadySumX: Float = 0
             for i in 0..<FixedFingerTable.capacity where table[i].active && table[i].identifier != newlyAddedID {
                 let held = ts - table[i].startTime
-                if held >= 0.045 && table[i].maxDisplacement <= settings.tapMaxMovement * 1.3 {
+                if held >= 0.075 && table[i].maxDisplacement <= settings.tapMaxMovement * 1.3 {
                     steadyCount += 1
                     steadySumX += table[i].currentX
                 }
             }
-            let maxAllowedResting = deviceKind == .trackpad ? 2 : 1
+            let maxAllowedResting = deviceKind == .trackpad ? 3 : 1
             if steadyCount >= 1 && steadyCount <= maxAllowedResting && activeCount == steadyCount + 1 {
                 let avgX = steadySumX / Float(steadyCount)
                 if abs(newlyAddedX - avgX) >= 0.04 {
@@ -547,20 +570,28 @@ private struct DeviceGestureTracker: Sendable {
             peakCentroidY = centroidY
         }
 
-        // Update steady-finger baseline when count changes
+        // Update steady-finger baseline when count changes (including per-finger baseline angles for Rotate)
         if activeCount != baselineFingerCount {
             baselineFingerCount = activeCount
             baselineStartTime = ts
             baselineCentroidX = centroidX
             baselineCentroidY = centroidY
             baselineSpread = spread
+            for i in 0..<FixedFingerTable.capacity where table[i].active {
+                var slot = table[i]
+                let rx = slot.currentX - centroidX
+                let ry = slot.currentY - centroidY
+                slot.baselineRadius = hypotf(rx, ry)
+                slot.baselineAngle = atan2f(ry, rx)
+                table[i] = slot
+            }
             return nil
         }
 
         // 3. Evaluate Pinch / Spread (Trackpad, 2..5 fingers; 3 free, 2/4/5 unlocked only if macOS setting disabled)
+        let scaleRatio: Float = baselineSpread >= 0.04 ? (spread - baselineSpread) / baselineSpread : 0
         if deviceKind == .trackpad && activeCount >= 2 && activeCount <= 5 && baselineSpread >= 0.04 {
             let deltaSpread = spread - baselineSpread
-            let scaleRatio = deltaSpread / baselineSpread
             let centroidMove = hypotf(centroidX - baselineCentroidX, centroidY - baselineCentroidY)
 
             if abs(scaleRatio) >= settings.pinchMinScaleDelta &&
@@ -574,9 +605,48 @@ private struct DeviceGestureTracker: Sendable {
             }
         }
 
-        // 4. Evaluate Swipe (Trackpad 3..5 fingers; Magic Mouse 2 fingers)
+        // 4. Evaluate Rotate (Trackpad, 2..4 fingers; 3 & 4 free, 2 auto-locked if macOS TrackpadRotate is enabled)
+        if deviceKind == .trackpad && activeCount >= 2 && activeCount <= 4 && baselineSpread >= 0.04 {
+            let centroidMove = hypotf(centroidX - baselineCentroidX, centroidY - baselineCentroidY)
+            if centroidMove < baselineSpread * 0.85 && abs(scaleRatio) < settings.pinchMinScaleDelta * 1.1 {
+                var angleSum: Float = 0
+                var validCount = 0
+                var posCount = 0
+                var negCount = 0
+                for i in 0..<FixedFingerTable.capacity where table[i].active {
+                    let slot = table[i]
+                    guard slot.baselineRadius >= 0.025 else { continue }
+                    let rx = slot.currentX - centroidX
+                    let ry = slot.currentY - centroidY
+                    let curRadius = hypotf(rx, ry)
+                    guard curRadius >= 0.025 else { continue }
+                    let curAngle = atan2f(ry, rx)
+                    let diff = curAngle - slot.baselineAngle
+                    let wrapped = atan2f(sinf(diff), cosf(diff))
+                    angleSum += wrapped
+                    validCount += 1
+                    if wrapped > 0.06 { posCount += 1 }
+                    else if wrapped < -0.06 { negCount += 1 }
+                }
+                if validCount >= 2 {
+                    let meanDelta = angleSum / Float(validCount)
+                    let coherentCW = meanDelta <= -settings.rotateMinAngle && negCount >= 2
+                    let coherentCCW = meanDelta >= settings.rotateMinAngle && posCount >= 2
+                    if coherentCW || coherentCCW {
+                        let dir: RotateDirection = coherentCW ? .clockwise : .counterClockwise
+                        enterCooldown(now: ts, duration: settings.cooldownDuration, waitingForLift: true)
+                        return RecognitionMatch(
+                            primary: .trackpadRotate(fingers: activeCount, direction: dir),
+                            recognitionTimestamp: ts
+                        )
+                    }
+                }
+            }
+        }
+
+        // 5. Evaluate Swipe (Trackpad 3..5 fingers; Magic Mouse 2 or 3 fingers)
         let swipeEligible: Bool = (deviceKind == .trackpad && activeCount >= 3 && activeCount <= 5) ||
-                                  (deviceKind == .magicMouse && activeCount == 2)
+                                  (deviceKind == .magicMouse && (activeCount == 2 || activeCount == 3))
         if swipeEligible {
             let dx = centroidX - baselineCentroidX
             let dy = centroidY - baselineCentroidY
@@ -591,17 +661,22 @@ private struct DeviceGestureTracker: Sendable {
             }
 
             if let dir = detectedDir {
-                let trigger: GestureTrigger = (deviceKind == .trackpad)
-                    ? .trackpadSwipe(fingers: activeCount, direction: dir)
-                    : .magicMouseSwipe(direction: dir)
+                let trigger: GestureTrigger
+                if deviceKind == .trackpad {
+                    trigger = .trackpadSwipe(fingers: activeCount, direction: dir)
+                } else if activeCount == 3 {
+                    trigger = .magicMouseThreeFingerSwipe(direction: dir)
+                } else {
+                    trigger = .magicMouseSwipe(direction: dir)
+                }
                 enterCooldown(now: ts, duration: settings.cooldownDuration, waitingForLift: true)
                 return RecognitionMatch(primary: trigger, recognitionTimestamp: ts)
             }
         }
 
-        // 5. Evaluate Touch & Hold (Trackpad 3 or 4 fingers only — 2 fingers reserved for scroll)
+        // 6. Evaluate Touch & Hold (Trackpad 3, 4, or 5 fingers — 2 fingers reserved for scroll)
         if deviceKind == .trackpad &&
-            (activeCount == 3 || activeCount == 4) &&
+            (activeCount >= 3 && activeCount <= 5) &&
             !didPhysicalClick &&
             !typingSuppressedSession &&
             !palmDroppedDuringSession {
@@ -691,12 +766,15 @@ private struct DeviceGestureTracker: Sendable {
                     recognitionTimestamp: timestamp
                 )
             }
-            if peakFingers == 2 || peakFingers == 3 {
+            if peakFingers >= 2 && peakFingers <= 4 {
                 return RecognitionMatch(
                     primary: .magicMouseTap(fingers: peakFingers),
                     recognitionTimestamp: timestamp
                 )
             }
+            return nil
+
+        case .mouse:
             return nil
         }
     }

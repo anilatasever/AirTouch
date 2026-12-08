@@ -105,6 +105,37 @@ struct SystemSecurityTests {
         #expect(!executor.execute(.launchApp(bundleID: "com.local.airtouch")))
         #expect(!executor.execute(.launchApp(bundleID: "../bad.bundle")))
         #expect(!executor.execute(.keyboardShortcut(keyCode: 0xFFFF, modifiers: [])))
+        #expect(!executor.execute(.typeText("bad\nnewline")))
+        #expect(!executor.execute(.typeText("spoof\u{202E}bidi")))
+        #expect(!executor.execute(.typeText("")))
+    }
+
+    @Test("GlobalHotkeyManager cleanly configures, disables, and tears down without leaks or crashes")
+    @MainActor
+    func globalHotkeyManagerLifecycle() {
+        let mgr = GlobalHotkeyManager()
+        mgr.configure(enabled: false, bindings: WindowHotkeyBinding.defaultBindings()) { _ in }
+        #expect(mgr.activeCount == 0)
+        // Configure with valid bindings then stop cleanly
+        mgr.configure(enabled: true, bindings: WindowHotkeyBinding.defaultBindings()) { _ in }
+        mgr.stop()
+        #expect(mgr.activeCount == 0)
+    }
+
+    @Test("WindowSnapPreviewController safely ignores degenerate rects")
+    @MainActor
+    func windowSnapPreviewSafety() {
+        let preview = WindowSnapPreviewController()
+        let screen = ScreenDescriptor(
+            id: 1,
+            fullFrameAppKit: Rect2D(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrameAppKit: Rect2D(x: 0, y: 60, width: 1440, height: 815),
+            isPrimary: true
+        )
+        preview.show(axRect: Rect2D(x: 0, y: 0, width: 0, height: 0), screens: [screen])
+        #expect(!preview.isVisible)
+        preview.hide()
+        #expect(!preview.isVisible)
     }
 
     @Test("DeviceMonitor rapid start/stop/deinit lifecycle has zero UAF or race conditions")

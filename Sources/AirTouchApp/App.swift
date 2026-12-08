@@ -1,3 +1,4 @@
+import AirTouchCore
 import AirTouchSystem
 import AppKit
 import SwiftUI
@@ -37,6 +38,11 @@ struct AirTouchApp: App {
             Text("\(L10n.tr("app.name")) — \(state.statusHeadline)")
                 .font(.headline)
 
+            if !state.attachedDevices.isEmpty {
+                Text(L10n.format("menu.devicesConnected", state.attachedDevices.count))
+                    .font(.caption)
+            }
+
             if let last = state.lastTrigger {
                 Text(L10n.format("menu.lastTrigger", last.ruleName, last.latencyMilliseconds))
                     .font(.caption)
@@ -62,16 +68,35 @@ struct AirTouchApp: App {
                 }
             }
 
+            if let ext = state.lastExternalApp, let bid = ext.bundleID, Action.validatedBundleID(bid) != nil {
+                let appName = ext.localizedName ?? AppLookup.displayName(forBundleID: bid)
+                let ignored = state.config.excludedAppBundleIDs.contains(bid)
+                Button(L10n.format(ignored ? "menu.unignoreApp" : "menu.ignoreApp", appName)) {
+                    state.toggleIgnoreApp(bid)
+                }
+            }
+
             Divider()
 
-            Button(L10n.tr("menu.settings")) {
-                state.openSettings(tab: .gestures)
+            Button(L10n.tr("menu.trackpad")) {
+                state.openSettings(tab: .trackpad)
             }
-            .keyboardShortcut(",", modifiers: .command)
-
+            Button(L10n.tr("menu.magicMouse")) {
+                state.openSettings(tab: .magicMouse)
+            }
+            Button(L10n.tr("menu.windows")) {
+                state.openSettings(tab: .windows)
+            }
             Button(L10n.tr("menu.visualizer")) {
                 state.openSettings(tab: .visualizer)
             }
+
+            Divider()
+
+            Button(L10n.tr("menu.settings")) {
+                state.openSettings(tab: .general)
+            }
+            .keyboardShortcut(",", modifiers: .command)
 
             Button(L10n.tr("menu.reloadDevices")) {
                 state.reloadAll()
