@@ -8,6 +8,7 @@ struct GestureAnimationPreviewView: View {
     let trigger: GestureTrigger
     let requiredModifiers: KeyModifiers
     let isHoveringCandidate: Bool
+    var isEmbeddedInDock: Bool = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -44,26 +45,31 @@ struct GestureAnimationPreviewView: View {
                 }
 
                 Text(L10n.shortLabel(for: trigger))
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
 
                 Text(howToInstruction)
-                    .font(.system(size: 10.5))
+                    .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .padding(.horizontal, isEmbeddedInDock ? 4 : 10)
+        .padding(.vertical, isEmbeddedInDock ? 2 : 8)
+        .background(
+            isEmbeddedInDock ? Color.clear : Color(nsColor: .windowBackgroundColor),
+            in: RoundedRectangle(cornerRadius: 10)
+        )
         .overlay(
             RoundedRectangle(cornerRadius: 10)
                 .strokeBorder(
-                    isHoveringCandidate ? Color.accentColor.opacity(0.55) : Color.secondary.opacity(0.18),
-                    lineWidth: 1
+                    isEmbeddedInDock
+                        ? Color.clear
+                        : (isHoveringCandidate ? Color.accentColor.opacity(0.55) : Color.secondary.opacity(0.18)),
+                    lineWidth: isEmbeddedInDock ? 0 : 1
                 )
         )
     }

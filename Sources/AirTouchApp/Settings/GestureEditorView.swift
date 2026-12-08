@@ -227,20 +227,25 @@ struct GestureEditorView: View {
             nameAndScopeStrip
             Divider()
 
-            // Main two-column visual studio workspace (ZERO giant screen-height dropdowns!)
-            HStack(spacing: 14) {
-                triggerStudioPanel
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                actionStudioPanel
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // Main two-column visual studio workspace + dedicated full-width Live Animation & Modifier Dock
+            VStack(spacing: 10) {
+                HStack(spacing: 12) {
+                    triggerStudioPanel
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    actionStudioPanel
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                bottomStudioDock
             }
-            .padding(16)
+            .padding(12)
             .background(Color(nsColor: .windowBackgroundColor))
 
             Divider()
             footerBar
         }
-        .frame(width: 864, height: 704)
+        .frame(width: 900, height: 650)
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
@@ -419,7 +424,7 @@ struct GestureEditorView: View {
     // MARK: - Left Panel: Visual Trigger Picker
 
     private var triggerStudioPanel: some View {
-        VStack(alignment: .leading, spacing: 11) {
+        VStack(alignment: .leading, spacing: 9) {
             HStack {
                 Text(L10n.tr("editor.stepTrigger"))
                     .font(.headline)
@@ -435,7 +440,7 @@ struct GestureEditorView: View {
 
             // Gesture Category Pill Grid
             let cats = model.availableCategories(for: model.deviceKind)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 82), spacing: 6)], spacing: 6) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 6)], spacing: 6) {
                 ForEach(cats, id: \.self) { cat in
                     let isSelected = model.gestureCategory == cat
                     Button {
@@ -449,7 +454,7 @@ struct GestureEditorView: View {
                                 .lineLimit(1)
                         }
                         .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, 5.5)
                         .frame(maxWidth: .infinity)
                         .foregroundStyle(isSelected ? .white : .primary)
                         .background(
@@ -467,13 +472,16 @@ struct GestureEditorView: View {
 
             Divider()
 
-            // Selectable Visual Gesture Area (Interactive Trackpad Surface for Corners, Tile Grid + Live Animation for others)
+            // Spacious unobstructed Gesture Selection Area (ZERO vertical squeezing!)
             if model.deviceKind == .trackpad && model.gestureCategory == .corner {
                 TrackpadCornerPickerView(
                     selectedTrigger: model.trigger,
                     requiredModifiers: model.requiredModifiers,
                     systemPreferences: systemPreferences,
-                    cornerSize: cornerSize
+                    cornerSize: cornerSize,
+                    onHoverTrigger: { hovered in
+                        model.hoveredTrigger = hovered
+                    }
                 ) { picked in
                     model.selectTrigger(picked)
                 }
@@ -487,66 +495,10 @@ struct GestureEditorView: View {
                     }
                     .padding(.vertical, 2)
                 }
-
-                // Live animated how-to demonstration for hovered (or currently selected) gesture
-                GestureAnimationPreviewView(
-                    trigger: model.hoveredTrigger ?? model.trigger,
-                    requiredModifiers: model.requiredModifiers,
-                    isHoveringCandidate: model.hoveredTrigger != nil && model.hoveredTrigger != model.trigger
-                )
-            }
-
-            if showsModifierStrip {
-                modifierStrip
-            }
-
-            if conflictInfo.severity != .none, let reasonKey = conflictInfo.reasonKey {
-                let isLockedUnoverridden = conflictInfo.severity == .locked && !model.overrideSystemConflict
-                let accentColor: Color = isLockedUnoverridden ? .red : .orange
-
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: isLockedUnoverridden ? "lock.fill" : "exclamationmark.triangle.fill")
-                            .foregroundStyle(accentColor)
-                            .font(.caption)
-                            .padding(.top, 1)
-                        Text(L10n.tr(reasonKey))
-                            .font(.caption2)
-                            .foregroundStyle(accentColor)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 0)
-                    }
-
-                    HStack(spacing: 8) {
-                        if showsModifierStrip && !model.requiredModifiers.contains(.option) {
-                            Button(L10n.tr("editor.quickAddOption")) {
-                                model.requiredModifiers.insert(.option)
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                        }
-
-                        if conflictInfo.severity == .locked {
-                            Toggle(L10n.tr("editor.overrideConflict"), isOn: $model.overrideSystemConflict)
-                                .toggleStyle(.checkbox)
-                                .controlSize(.small)
-                                .font(.caption2.weight(.medium))
-                        }
-
-                        Spacer(minLength: 0)
-
-                        if conflictInfo.severity == .locked, let openSettings = onOpenTrackpadSettings {
-                            Button(L10n.tr("common.openTrackpadSettings"), action: openSettings)
-                                .buttonStyle(.link)
-                                .font(.caption2.weight(.semibold))
-                        }
-                    }
-                }
-                .padding(9)
-                .background(accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .padding(14)
+        .padding(12)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
         .overlay(
             RoundedRectangle(cornerRadius: 12)
@@ -554,43 +506,118 @@ struct GestureEditorView: View {
         )
     }
 
-    private var modifierStrip: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-                Text(L10n.tr("editor.modifiersLabel"))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                HStack(spacing: 5) {
-                    modifierKeycap(.control, symbol: "⌃")
-                    modifierKeycap(.option, symbol: "⌥")
-                    modifierKeycap(.shift, symbol: "⇧")
-                    modifierKeycap(.command, symbol: "⌘")
-                    if !model.requiredModifiers.isEmpty {
-                        Button {
-                            model.requiredModifiers = []
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+    // MARK: - Full-Width Bottom Live Animation & Modifier Dock
+
+    private var bottomStudioDock: some View {
+        let previewTrigger = model.hoveredTrigger ?? model.trigger
+        let isHovering = model.hoveredTrigger != nil && model.hoveredTrigger != model.trigger
+
+        return HStack(spacing: 14) {
+            // Left: Live 60fps Gesture How-To Animation Theater
+            GestureAnimationPreviewView(
+                trigger: previewTrigger,
+                requiredModifiers: model.requiredModifiers,
+                isHoveringCandidate: isHovering,
+                isEmbeddedInDock: true
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Divider()
+                .frame(height: 84)
+
+            // Right: Optional Modifier Keycaps + Conflict Guidance (zero layout shift above!)
+            VStack(alignment: .leading, spacing: 7) {
+                if showsModifierStrip {
+                    HStack(spacing: 6) {
+                        Text(L10n.tr("editor.modifiersLabel"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 4)
+                        HStack(spacing: 5) {
+                            modifierKeycap(.control, symbol: "⌃")
+                            modifierKeycap(.option, symbol: "⌥")
+                            modifierKeycap(.shift, symbol: "⇧")
+                            modifierKeycap(.command, symbol: "⌘")
+                            if !model.requiredModifiers.isEmpty {
+                                Button {
+                                    model.requiredModifiers = []
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help(L10n.tr("shortcut.clear"))
+                            }
                         }
-                        .buttonStyle(.plain)
-                        .help(L10n.tr("shortcut.clear"))
                     }
                 }
+
+                if conflictInfo.severity != .none, let reasonKey = conflictInfo.reasonKey {
+                    let isLockedUnoverridden = conflictInfo.severity == .locked && !model.overrideSystemConflict
+                    let accentColor: Color = isLockedUnoverridden ? .red : .orange
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: isLockedUnoverridden ? "lock.fill" : "exclamationmark.triangle.fill")
+                                .foregroundStyle(accentColor)
+                                .font(.caption2)
+                                .padding(.top, 1.5)
+                            Text(L10n.tr(reasonKey))
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(accentColor)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                        }
+
+                        HStack(spacing: 8) {
+                            if showsModifierStrip && !model.requiredModifiers.contains(.option) {
+                                Button(L10n.tr("editor.quickAddOption")) {
+                                    model.requiredModifiers.insert(.option)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+
+                            if conflictInfo.severity == .locked {
+                                Toggle(L10n.tr("editor.overrideConflict"), isOn: $model.overrideSystemConflict)
+                                    .toggleStyle(.checkbox)
+                                    .controlSize(.mini)
+                                    .font(.system(size: 10.5, weight: .medium))
+                            }
+
+                            Spacer(minLength: 0)
+
+                            if conflictInfo.severity == .locked, let openSettings = onOpenTrackpadSettings {
+                                Button(L10n.tr("common.openTrackpadSettings"), action: openSettings)
+                                    .buttonStyle(.link)
+                                    .font(.system(size: 10.5, weight: .semibold))
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 7))
+                } else if showsModifierStrip {
+                    Text(L10n.tr("editor.modifiersHint"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
             }
-            Text(L10n.tr("editor.modifiersHint"))
-                .font(.system(size: 10))
-                .foregroundStyle(.tertiary)
-                .lineLimit(2)
+            .frame(width: 405, alignment: .leading)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .frame(height: 114)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
         .overlay(
-            RoundedRectangle(cornerRadius: 8)
+            RoundedRectangle(cornerRadius: 12)
                 .strokeBorder(
-                    model.requiredModifiers.isEmpty ? Color.secondary.opacity(0.16) : Color.accentColor.opacity(0.45),
+                    isHovering ? Color.accentColor.opacity(0.50) : Color.secondary.opacity(0.18),
                     lineWidth: 1
                 )
         )
@@ -606,7 +633,7 @@ struct GestureEditorView: View {
                 .frame(width: 26, height: 22)
                 .foregroundStyle(active ? .white : .primary)
                 .background(
-                    active ? Color.accentColor : Color(nsColor: .controlBackgroundColor),
+                    active ? Color.accentColor : Color(nsColor: .windowBackgroundColor),
                     in: RoundedRectangle(cornerRadius: 5)
                 )
                 .overlay(
@@ -730,7 +757,7 @@ struct GestureEditorView: View {
     // MARK: - Right Panel: Visual Action Picker
 
     private var actionStudioPanel: some View {
-        VStack(alignment: .leading, spacing: 11) {
+        VStack(alignment: .leading, spacing: 9) {
             HStack {
                 Text(L10n.tr("editor.stepAction"))
                     .font(.headline)
@@ -773,7 +800,7 @@ struct GestureEditorView: View {
             actionDetailWorkspace
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .padding(14)
+        .padding(12)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
         .overlay(
             RoundedRectangle(cornerRadius: 12)

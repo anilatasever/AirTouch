@@ -111,6 +111,7 @@ struct TrackpadCornerPickerView: View {
     let requiredModifiers: KeyModifiers
     let systemPreferences: SystemTrackpadPreferences
     let cornerSize: Float
+    let onHoverTrigger: ((GestureTrigger?) -> Void)?
     let onSelectTrigger: (GestureTrigger) -> Void
 
     @StateObject private var hoverState = CornerPickerHoverState()
@@ -211,7 +212,7 @@ struct TrackpadCornerPickerView: View {
                 }
                 .scaleEffect(pressScale)
             }
-            .frame(minHeight: 144, idealHeight: 174, maxHeight: 192)
+            .frame(minHeight: 138, idealHeight: 152, maxHeight: 162)
 
             // 3. Concise hint
             HStack(spacing: 5) {
@@ -264,8 +265,10 @@ struct TrackpadCornerPickerView: View {
         .onHover { hovering in
             if hovering {
                 hoverState.hoveredMode = mode
+                onHoverTrigger?(mode.makeTrigger(corner: activeCorner))
             } else if hoverState.hoveredMode == mode {
                 hoverState.hoveredMode = nil
+                onHoverTrigger?(hoverState.hoveredCorner.map { activeMode.makeTrigger(corner: $0) })
             }
         }
     }
@@ -339,8 +342,10 @@ struct TrackpadCornerPickerView: View {
         .onHover { hovering in
             if hovering {
                 hoverState.hoveredCorner = corner
+                onHoverTrigger?(previewMode.makeTrigger(corner: corner))
             } else if hoverState.hoveredCorner == corner {
                 hoverState.hoveredCorner = nil
+                onHoverTrigger?(nil)
             }
         }
     }
