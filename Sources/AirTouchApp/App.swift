@@ -23,6 +23,10 @@ final class AirTouchAppDelegate: NSObject, NSApplicationDelegate {
         appState.start()
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        appState.refreshPermissionsIfNeeded()
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         appState.openSettings(tab: appState.selectedTab)
         return true

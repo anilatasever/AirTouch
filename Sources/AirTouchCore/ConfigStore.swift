@@ -53,7 +53,7 @@ public struct AirTouchConfig: Codable, Sendable, Equatable {
         hapticFeedbackEnabled: Bool = true,
         hapticStrength: HapticStrength = .medium,
         hudFeedbackEnabled: Bool = true,
-        pauseInFullScreen: Bool = true,
+        pauseInFullScreen: Bool = false,
         launchAtLogin: Bool = false,
         dragToSnapEnabled: Bool = false,
         repeatedSnapCyclingEnabled: Bool = true,

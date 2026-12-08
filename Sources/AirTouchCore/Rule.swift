@@ -253,7 +253,7 @@ public struct RuleMatcher: Sendable {
     public init(
         rules: [GestureRule],
         excludedAppBundleIDs: Set<String> = [],
-        pauseInFullScreen: Bool = true
+        pauseInFullScreen: Bool = false
     ) {
         self.rules = rules
         self.excludedAppBundleIDs = excludedAppBundleIDs

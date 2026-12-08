@@ -500,4 +500,62 @@ struct GestureEngineTests {
             frontmostBundleID: "com.apple.Safari", isFullScreen: false, isPaused: true, systemPreferences: macPrefs
         ))
     }
+
+    @Test("Staggered 2-finger tap (0->1->2->1->0) matches Ctrl+2F Tap -> Mouse Back in fullscreen Brave by default")
+    func staggeredTwoFingerTapInFullScreenBrave() {
+        var engine = GestureEngine()
+        // Realistic human 2-finger tap: fingers land and lift 1 frame apart (0 -> 1 -> 2 -> 1 -> 0)
+        #expect(engine.process(makeFrame(t: 1.000, fingers: [(1, 0.44, 0.50, .makeTouch)])) == nil)
+        #expect(engine.process(makeFrame(t: 1.012, fingers: [
+            (1, 0.44, 0.50, .touching),
+            (2, 0.58, 0.51, .makeTouch)
+        ])) == nil)
+        #expect(engine.process(makeFrame(t: 1.060, fingers: [
+            (1, 0.445, 0.50, .touching),
+            (2, 0.585, 0.51, .touching)
+        ])) == nil)
+        #expect(engine.process(makeFrame(t: 1.084, fingers: [(1, 0.445, 0.50, .touching)])) == nil)
+        let match = engine.process(makeFrame(t: 1.096, fingers: []))
+        #expect(match?.primary == .trackpadTap(fingers: 2))
+
+        // Default config does NOT pause in fullscreen (Brave fullscreen works out-of-the-box)
+        #expect(AirTouchConfig.defaultConfig().pauseInFullScreen == false)
+
+        let braveRule = GestureRule(
+            name: "Ctrl + 2F Tap -> Mouse Back",
+            trigger: .trackpadTap(fingers: 2),
+            action: .mouseClick(.backButton),
+            requiredModifiers: [.control]
+        )
+        let matcher = RuleMatcher(rules: [braveRule])
+        #expect(matcher.pauseInFullScreen == false)
+        #expect(matcher.hasEnabledTwoFingerTapRules)
+        #expect(matcher.hasTwoFingerTapRule(forModifiers: [.control]))
+        #expect(!matcher.hasTwoFingerTapRule(forModifiers: []))
+
+        var macPrefs = SystemTrackpadPreferences.allFree
+        macPrefs.tapToClick = true
+        macPrefs.twoFingerRightClick = true
+
+        // Fires cleanly in fullscreen Brave Browser when Control is held
+        let resolved = matcher.match(
+            recognition: match!,
+            frontmostBundleID: "com.brave.Browser",
+            isFullScreen: true,
+            isPaused: false,
+            systemPreferences: macPrefs,
+            activeModifiers: [.control]
+        )
+        #expect(resolved?.id == braveRule.id)
+
+        // Does NOT fire without Control (normal macOS right-click preserved!)
+        #expect(matcher.match(
+            recognition: match!,
+            frontmostBundleID: "com.brave.Browser",
+            isFullScreen: true,
+            isPaused: false,
+            systemPreferences: macPrefs,
+            activeModifiers: []
+        ) == nil)
+    }
 }

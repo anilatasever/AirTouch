@@ -439,9 +439,10 @@ public final class ClickTapManager: @unchecked Sendable {
             let mods = Self.extractModifiers(from: event.flags)
             let tpFingers = Int(snap.trackpadActiveFingers)
 
-            // If macOS Tap-to-Click synthesized rightMouseDown right after a matched 2-finger Trackpad Tap,
-            // suppress the context menu WITHOUT recording a physical click so the tap completes cleanly.
-            if tpFingers == 0 && onSuppressTwoFingerTapClick(mods) {
+            // If macOS Tap-to-Click synthesized rightMouseDown during or right after a 2-finger Trackpad Tap
+            // (including 2 -> 1 -> 0 staggered finger lift), suppress the context menu WITHOUT recording
+            // a physical click so the tap completes cleanly.
+            if tpFingers <= 1 && onSuppressTwoFingerTapClick(mods) {
                 suppressedRightDown = true
                 return nil
             }

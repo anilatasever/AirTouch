@@ -89,9 +89,15 @@ struct SystemSecurityTests {
         #expect(!SecurityContextGuard.isTrustedSystemBinary(atPath: symBin.path))
     }
 
-    @Test("EventPoster synthetic event tag is a positive non-zero random nonce")
-    func syntheticEventTagIsNonZero() {
+    @Test("EventPoster synthetic event tag is a positive non-zero random nonce and layout keyCode resolver stays in bounds")
+    @MainActor
+    func syntheticEventTagAndLayoutResolver() {
         #expect(EventPoster.syntheticEventTag > 0)
+        for ch: Character in ["t", "w", "r", "l", "n", "f", "0", "-"] {
+            if let code = EventPoster.resolveLayoutKeyCode(for: ch) {
+                #expect(code <= 0x7F, "Resolved keyCode out of bounds for '\(ch)': \(code)")
+            }
+        }
     }
 
     @Test("ActionExecutor rejects invalid URLs, flag-injected shortcuts, and self-launch")

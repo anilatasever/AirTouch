@@ -1,4 +1,5 @@
 import AirTouchCore
+import AirTouchSystem
 import AppKit
 import SwiftUI
 
@@ -40,23 +41,30 @@ struct SettingsRootView: View {
             }
             .navigationSplitViewColumnWidth(min: 205, ideal: 225, max: 250)
         } detail: {
-            Group {
-                switch appState.selectedTab {
-                case .trackpad:
-                    GestureListView(appState: appState, deviceKind: .trackpad)
-                case .magicMouse:
-                    GestureListView(appState: appState, deviceKind: .magicMouse)
-                case .mouse:
-                    GestureListView(appState: appState, deviceKind: .mouse)
-                case .windows:
-                    WindowSettingsView(appState: appState)
-                case .visualizer:
-                    TouchVisualizerView(appState: appState)
-                case .general:
-                    GeneralSettingsView(appState: appState)
-                case .permissions:
-                    OnboardingView(appState: appState)
+            VStack(spacing: 0) {
+                if !appState.accessibilityGranted && appState.selectedTab != .permissions {
+                    accessibilityAlertBanner
+                    Divider()
                 }
+                Group {
+                    switch appState.selectedTab {
+                    case .trackpad:
+                        GestureListView(appState: appState, deviceKind: .trackpad)
+                    case .magicMouse:
+                        GestureListView(appState: appState, deviceKind: .magicMouse)
+                    case .mouse:
+                        GestureListView(appState: appState, deviceKind: .mouse)
+                    case .windows:
+                        WindowSettingsView(appState: appState)
+                    case .visualizer:
+                        TouchVisualizerView(appState: appState)
+                    case .general:
+                        GeneralSettingsView(appState: appState)
+                    case .permissions:
+                        OnboardingView(appState: appState)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(nsColor: .windowBackgroundColor))
@@ -91,6 +99,39 @@ struct SettingsRootView: View {
         } message: {
             Text(appState.importAlertMessage ?? "")
         }
+    }
+
+    private var accessibilityAlertBanner: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.title3)
+                .foregroundStyle(.red)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L10n.tr("banner.accessibilityTitle"))
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(.red)
+                Text(L10n.tr("banner.accessibilityBody"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 8)
+            Button(L10n.tr("onboarding.button.openSettings")) {
+                PermissionManager.openAccessibilitySettings()
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.red)
+            .controlSize(.small)
+
+            Button(L10n.tr("onboarding.button.recheck")) {
+                appState.reloadAll()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Color.red.opacity(0.10))
     }
 
     private var sidebarBrandHeader: some View {

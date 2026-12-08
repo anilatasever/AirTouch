@@ -62,6 +62,21 @@ struct OnboardingView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
 
+                if !appState.accessibilityGranted {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "info.circle.fill")
+                            .foregroundStyle(.orange)
+                            .font(.callout)
+                        Text(L10n.tr("onboarding.accessibility.regrantHint"))
+                            .font(.caption)
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                }
+
                 HStack(spacing: 10) {
                     Button(L10n.tr("onboarding.button.prompt")) {
                         PermissionManager.requestAccessibilityPrompt()

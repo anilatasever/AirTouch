@@ -62,6 +62,12 @@ struct TouchVisualizerView: View {
                                 "\(snap.frame.deviceKind == .trackpad ? "Trackpad" : "Magic Mouse") • \(snap.filtered.frame.activeCount)/\(snap.frame.activeCount)",
                                 color: .cyan
                             )
+                            if !snap.activeModifiers.isEmpty {
+                                statusPill(
+                                    L10n.format("visualizer.modifiersHeld", ShortcutFormatter.formatModifiers(snap.activeModifiers)),
+                                    color: .blue
+                                )
+                            }
                             if snap.filtered.rejectedPalmCount > 0 {
                                 statusPill("\(L10n.tr("visualizer.palmRejected")): \(snap.filtered.rejectedPalmCount)", color: .orange)
                             }
@@ -84,14 +90,16 @@ struct TouchVisualizerView: View {
                 }
                 .frame(height: 250)
 
-                // Live calibration & trigger latency telemetry bar
+                // Live calibration & trigger/diagnostic telemetry bar
                 HStack(spacing: 14) {
                     if let snap = appState.visualizerSnapshot {
                         Text(String(format: "X: [%.3f … %.3f]", snap.minSeenX, snap.maxSeenX))
                         Text(String(format: "Y: [%.3f … %.3f]", snap.minSeenY, snap.maxSeenY))
                     }
                     Spacer()
-                    if let last = appState.lastTrigger {
+                    if let diag = appState.lastDiagnostic {
+                        diagnosticBadge(diag)
+                    } else if let last = appState.lastTrigger {
                         HStack(spacing: 5) {
                             Circle().fill(Color.green).frame(width: 6, height: 6)
                             Text(L10n.format("menu.lastTrigger", last.ruleName, last.latencyMilliseconds))
@@ -258,6 +266,37 @@ struct TouchVisualizerView: View {
 
             let core = Path(ellipseIn: CGRect(x: -3, y: -3, width: 6, height: 6))
             ctx.fill(core, with: .color(.white))
+        }
+    }
+
+    @ViewBuilder
+    private func diagnosticBadge(_ diag: GestureDiagnosticEvent) -> some View {
+        let modStr = diag.modifiers.isEmpty ? "" : "\(ShortcutFormatter.formatModifiers(diag.modifiers)) + "
+        let trigLabel = "\(modStr)\(L10n.shortLabel(for: diag.trigger))"
+        let (color, text): (Color, String) = {
+            switch diag.outcome {
+            case .matched(let ruleName):
+                return (.green, L10n.format("visualizer.diag.matched", ruleName))
+            case .noMatchingRule:
+                return (.secondary, "\(trigLabel) — \(L10n.tr("visualizer.diag.noRule"))")
+            case .blockedAccessibility:
+                return (.red, "\(trigLabel) — \(L10n.tr("visualizer.diag.blockedAccessibility"))")
+            case .blockedFullScreen:
+                return (.orange, "\(trigLabel) — \(L10n.tr("visualizer.diag.blockedFullScreen"))")
+            case .blockedSecureInput:
+                return (.orange, "\(trigLabel) — \(L10n.tr("visualizer.diag.blockedSecureInput"))")
+            case .blockedPaused:
+                return (.yellow, "\(trigLabel) — \(L10n.tr("visualizer.diag.blockedPaused"))")
+            case .blockedExcludedApp:
+                return (.orange, "\(trigLabel) — \(L10n.tr("visualizer.diag.blockedExcluded"))")
+            }
+        }()
+
+        HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 6, height: 6)
+            Text(text)
+                .foregroundStyle(color)
+                .lineLimit(1)
         }
     }
 

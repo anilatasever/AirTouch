@@ -164,6 +164,9 @@
 "onboarding.accessibility.body" = "AirTouch only requests Accessibility. No Input Monitoring, no network access, and no Screen Recording permission is ever requested.";
 "onboarding.accessibility.granted" = "Accessibility Granted";
 "onboarding.accessibility.missing" = "Waiting for Accessibility Permission";
+"onboarding.accessibility.regrantHint" = "Tip: If 'AirTouch' already appears enabled in Accessibility after an update, toggle it OFF then ON (or remove with '-' and re-add with '+'). Run scripts/make_local_cert.sh once for a stable local signing identity.";
+"banner.accessibilityTitle" = "Accessibility Permission Inactive — Gestures Are Blocked";
+"banner.accessibilityBody" = "If AirTouch already looks enabled after an update, toggle it OFF and back ON (or remove and re-add it). AirTouch will detect it automatically.";
 "onboarding.button.prompt" = "Request Permission";
 "onboarding.button.openSettings" = "Open System Settings";
 "onboarding.button.recheck" = "Check Again";
@@ -232,6 +235,14 @@
 "visualizer.subtitle" = "Runs at 60 fps only while this tab is open; completely deallocated when the settings window closes.";
 "visualizer.palmRejected" = "Palm Rejected";
 "visualizer.typingGuard" = "Typing Guard Active";
+"visualizer.modifiersHeld" = "Modifiers: %@";
+"visualizer.diag.matched" = "Matched: %@";
+"visualizer.diag.noRule" = "Recognized (No matching rule)";
+"visualizer.diag.blockedAccessibility" = "Blocked: Accessibility permission inactive";
+"visualizer.diag.blockedFullScreen" = "Blocked: Paused in Full Screen";
+"visualizer.diag.blockedSecureInput" = "Blocked: Secure Input active";
+"visualizer.diag.blockedPaused" = "Blocked: AirTouch is paused";
+"visualizer.diag.blockedExcluded" = "Blocked: App is excluded";
 "visualizer.waitingTouch" = "Touch your Trackpad or Magic Mouse…";
 "visualizer.resetCalibration" = "Reset Calibration";
 "visualizer.sensitivity" = "Sensitivity Thresholds";

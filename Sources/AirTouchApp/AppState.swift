@@ -42,10 +42,12 @@ final class AppState {
     var activeHotkeyCount: Int = 0
     var lastExternalApp: FrontmostAppSnapshot?
     var lastTrigger: TriggerEventSummary?
+    var lastDiagnostic: GestureDiagnosticEvent?
     var visualizerSnapshot: VisualizerSnapshot?
     var selectedTab: SettingsTab = .trackpad
     var importAlertMessage: String?
     var pendingImportConfig: AirTouchConfig?
+    private var accessibilityWatchTimer: Timer?
 
     init() {
         self.config = session.getConfig()
@@ -66,12 +68,46 @@ final class AppState {
         accessibilityGranted = PermissionManager.isAccessibilityGranted()
         session.start()
         syncFromSession()
+        updateAccessibilityWatcher()
         openSettings(tab: accessibilityGranted ? selectedTab : .permissions)
     }
 
     func stop() {
+        accessibilityWatchTimer?.invalidate()
+        accessibilityWatchTimer = nil
         session.setVisualizerCallback(nil)
         session.stop()
+    }
+
+    /// Re-checks Accessibility when returning from System Settings and auto-restarts ClickTap on grant.
+    func refreshPermissionsIfNeeded() {
+        let nowGranted = PermissionManager.isAccessibilityGranted()
+        if nowGranted != accessibilityGranted {
+            accessibilityGranted = nowGranted
+            if nowGranted {
+                reloadAll()
+            } else {
+                syncFromSession()
+            }
+            updateAccessibilityWatcher()
+        } else if nowGranted && clickTapStatus != .running {
+            reloadAll()
+        }
+    }
+
+    /// Lightweight watcher active ONLY while Accessibility is missing (zero CPU/wakeups once granted).
+    private func updateAccessibilityWatcher() {
+        if accessibilityGranted {
+            accessibilityWatchTimer?.invalidate()
+            accessibilityWatchTimer = nil
+            return
+        }
+        guard accessibilityWatchTimer == nil else { return }
+        accessibilityWatchTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshPermissionsIfNeeded()
+            }
+        }
     }
 
     func openSettings(tab: SettingsTab) {
@@ -123,6 +159,7 @@ final class AppState {
         accessibilityGranted = PermissionManager.isAccessibilityGranted()
         session.reloadDevicesAndPermissions()
         syncFromSession()
+        updateAccessibilityWatcher()
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {
@@ -305,10 +342,12 @@ final class AppState {
         systemPreferences = session.getSystemPreferences()
         pauseMode = session.getPauseMode()
         lastTrigger = session.getLastTrigger()
+        lastDiagnostic = session.getLastDiagnostic()
         activeHotkeyCount = session.getActiveHotkeyCount()
         lastExternalApp = session.getLastExternalApp()
         accessibilityGranted = PermissionManager.isAccessibilityGranted()
         secureInputActive = SecurityContextGuard.isSecureInputActive()
+        updateAccessibilityWatcher()
         if let saveErr = session.consumeConfigSaveError(), importAlertMessage == nil {
             importAlertMessage = saveErr
         }

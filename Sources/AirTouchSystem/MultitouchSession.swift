@@ -26,9 +26,42 @@ public struct TriggerEventSummary: Sendable, Equatable {
     }
 }
 
+public enum GestureDiagnosticOutcome: Sendable, Equatable {
+    case matched(ruleName: String)
+    case noMatchingRule
+    case blockedAccessibility
+    case blockedFullScreen
+    case blockedSecureInput
+    case blockedPaused
+    case blockedExcludedApp
+}
+
+public struct GestureDiagnosticEvent: Sendable, Equatable {
+    public let trigger: GestureTrigger
+    public let modifiers: KeyModifiers
+    public let outcome: GestureDiagnosticOutcome
+    public let frontmostBundleID: String?
+    public let timestamp: Date
+
+    public init(
+        trigger: GestureTrigger,
+        modifiers: KeyModifiers,
+        outcome: GestureDiagnosticOutcome,
+        frontmostBundleID: String?,
+        timestamp: Date = Date()
+    ) {
+        self.trigger = trigger
+        self.modifiers = modifiers
+        self.outcome = outcome
+        self.frontmostBundleID = frontmostBundleID
+        self.timestamp = timestamp
+    }
+}
+
 public struct VisualizerSnapshot: Sendable {
     public let frame: TouchFrame
     public let filtered: FilteredTouchFrame
+    public let activeModifiers: KeyModifiers
     public let minSeenX: Float
     public let maxSeenX: Float
     public let minSeenY: Float
@@ -105,6 +138,8 @@ public final class MultitouchSession: @unchecked Sendable {
     private var maxSeenX: Float = 0.5
     private var minSeenY: Float = 0.5
     private var maxSeenY: Float = 0.5
+    private var lastTwoFingerMods: KeyModifiers = []
+    private var lastTwoFingerModsAt: Double = 0
 
     // Fast lock-free check so 120Hz touch loop skips visualizer lock acquisition when settings are closed
     private let visualizerActiveFlag = OSAllocatedUnfairLock(initialState: false)
@@ -112,7 +147,8 @@ public final class MultitouchSession: @unchecked Sendable {
     // Dedicated micro-lock for 2-finger Trackpad tap/scroll suppression timing (avoids UI lock contention)
     private struct TwoFingerTimingState: Sendable {
         var trackpadPrevActiveCount: Int = 0
-        var trackpadTwoFingerStartAt: CFAbsoluteTime = 0
+        var trackpadSessionPeakFingers: Int = 0
+        var trackpadSessionStartAt: CFAbsoluteTime = 0
         var lastShortTwoFingerLiftAt: CFAbsoluteTime = 0
         var lastTwoFingerTapRuleAt: CFAbsoluteTime = 0
         var lastTwoFingerSwipeRuleAt: CFAbsoluteTime = 0
@@ -132,6 +168,7 @@ public final class MultitouchSession: @unchecked Sendable {
         var triggerCallback: TriggerCallback?
         var stateChangeCallback: StateChangeCallback?
         var lastTrigger: TriggerEventSummary?
+        var lastDiagnostic: GestureDiagnosticEvent?
         var lastConfigSaveError: String?
         var secureInputActive: Bool = false
         var activeHotkeyCount: Int = 0
@@ -548,6 +585,14 @@ public final class MultitouchSession: @unchecked Sendable {
         shared.withLock { $0.lastTrigger }
     }
 
+    public func getLastDiagnostic() -> GestureDiagnosticEvent? {
+        shared.withLock { $0.lastDiagnostic }
+    }
+
+    public func isFrontmostFullScreen() -> Bool {
+        frontmostMonitor.cachedFullScreenState()
+    }
+
     public func getActiveHotkeyCount() -> Int {
         shared.withLock { $0.activeHotkeyCount }
     }
@@ -755,24 +800,50 @@ public final class MultitouchSession: @unchecked Sendable {
     // MARK: - Hot Path Processing
 
     private func enqueueRawFrame(_ raw: ATRawFrame) {
-        // Track rapid 2-finger Trackpad lift synchronously on HID thread so Tap-to-Click rightMouseDown
-        // suppression never races with engineQueue scheduling.
+        // Track rapid 2-finger Trackpad lift synchronously on HID thread (including 2 -> 1 -> 0 stagger)
+        // so Tap-to-Click rightMouseDown suppression never races with engineQueue scheduling.
         let snap = at_bridge_get_atomic_snapshot()
         let tpActive = Int(snap.trackpadActiveFingers)
         let now = CFAbsoluteTimeGetCurrent()
         twoFingerTiming.withLock { st in
-            if tpActive == 2 && st.trackpadPrevActiveCount != 2 {
-                st.trackpadTwoFingerStartAt = now
-            } else if tpActive == 0 && st.trackpadPrevActiveCount == 2 {
-                if (now - st.trackpadTwoFingerStartAt) <= 0.32 {
-                    st.lastShortTwoFingerLiftAt = now
-                }
+            if tpActive > 0 && st.trackpadPrevActiveCount == 0 {
+                st.trackpadSessionStartAt = now
+                st.trackpadSessionPeakFingers = tpActive
+            } else if tpActive > st.trackpadSessionPeakFingers {
+                st.trackpadSessionPeakFingers = tpActive
+            }
+            if st.trackpadSessionPeakFingers == 2 &&
+                tpActive < st.trackpadPrevActiveCount &&
+                (now - st.trackpadSessionStartAt) <= 0.35 {
+                st.lastShortTwoFingerLiftAt = now
+            }
+            if tpActive == 0 {
+                st.trackpadSessionPeakFingers = 0
             }
             st.trackpadPrevActiveCount = tpActive
         }
 
         engineQueue.async { [weak self] in
             self?.processOnEngineQueue(raw)
+        }
+    }
+
+    private func recordDiagnostic(
+        trigger: GestureTrigger,
+        modifiers: KeyModifiers,
+        outcome: GestureDiagnosticOutcome,
+        bundleID: String?,
+        forceNotify: Bool
+    ) {
+        let diag = GestureDiagnosticEvent(
+            trigger: trigger,
+            modifiers: modifiers,
+            outcome: outcome,
+            frontmostBundleID: bundleID
+        )
+        shared.withLock { $0.lastDiagnostic = diag }
+        if forceNotify || visualizerActiveFlag.withLock({ $0 }) {
+            notifyStateChange()
         }
     }
 
@@ -786,9 +857,12 @@ public final class MultitouchSession: @unchecked Sendable {
         }
 
         // Synchronous lock-free check against ClickTap timestamp so rapid click+lift never races across queues
+        // (scoped strictly to the matching device so external mouse clicks never cancel Trackpad taps).
         if at_bridge_seconds_since_last_click() < 0.16 {
             let snap = at_bridge_get_atomic_snapshot()
-            if snap.lastDeviceID == 0 || snap.lastDeviceID == frame.deviceID {
+            let sameDevice = (snap.lastDeviceID != 0 && snap.lastDeviceID == frame.deviceID) ||
+                (frame.deviceKind == .trackpad && !snap.lastIsMagicMouse && snap.trackpadLastDeviceID == frame.deviceID && frame.deviceID != 0)
+            if sameDevice {
                 gestureEngine.notifyPhysicalClick(deviceKind: frame.deviceKind, deviceID: frame.deviceID)
             }
         }
@@ -802,6 +876,43 @@ public final class MultitouchSession: @unchecked Sendable {
         }
         let filtered = palmFilter.filter(frame: frame, secondsSinceLastKeyDown: secondsSinceKeyDown)
 
+        let hasAnyTwoFingerRules = ruleMatcher.hasEnabledTwoFingerScrollRules ||
+            ruleMatcher.hasEnabledTwoFingerTapRules ||
+            ruleMatcher.hasEnabledTwoFingerHoldRules
+
+        let activeModsForFrame: KeyModifiers?
+        var recentTwoFingerMods: KeyModifiers = []
+        if frame.deviceKind == .trackpad && (hasAnyTwoFingerRules || visActive) &&
+            (filtered.frame.activeCount == 2 || filtered.frame.activeCount == 0) {
+            let mods = Self.currentActiveModifiers()
+            activeModsForFrame = mods
+            if filtered.frame.activeCount == 2 {
+                lastTwoFingerMods = mods
+                lastTwoFingerModsAt = frame.timestamp
+            } else {
+                if (frame.timestamp - lastTwoFingerModsAt) <= 0.22 {
+                    recentTwoFingerMods = lastTwoFingerMods
+                }
+                lastTwoFingerMods = []
+            }
+            let allowTap = ruleMatcher.hasTwoFingerTapRule(forModifiers: mods) ||
+                (!recentTwoFingerMods.isEmpty && ruleMatcher.hasTwoFingerTapRule(forModifiers: recentTwoFingerMods))
+            gestureEngine.twoFingerOptions = TwoFingerRecognitionOptions(
+                allowTap: allowTap || visActive,
+                allowSwipe: ruleMatcher.hasTwoFingerSwipeRule(forModifiers: mods),
+                allowHold: ruleMatcher.hasTwoFingerHoldRule(forModifiers: mods)
+            )
+        } else {
+            activeModsForFrame = visActive ? Self.currentActiveModifiers() : nil
+            if !hasAnyTwoFingerRules && !visActive {
+                gestureEngine.twoFingerOptions = TwoFingerRecognitionOptions(
+                    allowTap: false,
+                    allowSwipe: false,
+                    allowHold: false
+                )
+            }
+        }
+
         // Update live visualizer ONLY when Settings Visualizer window is open (zero cost when closed)
         if visActive, let visCallback = shared.withLock({ $0.visualizerCallback }) {
             for i in 0..<frame.touches.count where frame.touches[i].phase.isActive {
@@ -814,9 +925,11 @@ public final class MultitouchSession: @unchecked Sendable {
             let now = CFAbsoluteTimeGetCurrent()
             if (now - lastVisualizerEmitTime) >= 0.016 || frame.activeCount == 0 {
                 lastVisualizerEmitTime = now
+                let visMods = activeModsForFrame ?? Self.currentActiveModifiers()
                 let snapshot = VisualizerSnapshot(
                     frame: frame,
                     filtered: filtered,
+                    activeModifiers: visMods,
                     minSeenX: minSeenX,
                     maxSeenX: maxSeenX,
                     minSeenY: minSeenY,
@@ -828,39 +941,23 @@ public final class MultitouchSession: @unchecked Sendable {
             }
         }
 
-        let hasAnyTwoFingerRules = ruleMatcher.hasEnabledTwoFingerScrollRules ||
-            ruleMatcher.hasEnabledTwoFingerTapRules ||
-            ruleMatcher.hasEnabledTwoFingerHoldRules
-        let activeModsForFrame: KeyModifiers?
-        if frame.deviceKind == .trackpad && hasAnyTwoFingerRules &&
-            (filtered.frame.activeCount == 2 || filtered.frame.activeCount == 0) {
-            let mods = Self.currentActiveModifiers()
-            activeModsForFrame = mods
-            gestureEngine.twoFingerOptions = TwoFingerRecognitionOptions(
-                allowTap: ruleMatcher.hasTwoFingerTapRule(forModifiers: mods),
-                allowSwipe: ruleMatcher.hasTwoFingerSwipeRule(forModifiers: mods),
-                allowHold: ruleMatcher.hasTwoFingerHoldRule(forModifiers: mods)
-            )
-        } else {
-            activeModsForFrame = nil
-            if !hasAnyTwoFingerRules {
-                gestureEngine.twoFingerOptions = TwoFingerRecognitionOptions(
-                    allowTap: false,
-                    allowSwipe: false,
-                    allowHold: false
-                )
-            }
-        }
-
         guard let recognition = gestureEngine.process(filtered) else {
             return
         }
 
         let recognizeWallClock = CFAbsoluteTimeGetCurrent()
         let appSnap = frontmostMonitor.currentSnapshot()
+        let activeMods = activeModsForFrame ?? Self.currentActiveModifiers()
         let secActive = SecurityContextGuard.isSecureInputActive()
         updateSecureInputIndicator(secActive)
         guard !secActive && !SecurityContextGuard.isProtectedSecurityApp(appSnap.bundleID) else {
+            recordDiagnostic(
+                trigger: recognition.primary,
+                modifiers: activeMods,
+                outcome: .blockedSecureInput,
+                bundleID: appSnap.bundleID,
+                forceNotify: false
+            )
             return
         }
 
@@ -874,19 +971,87 @@ public final class MultitouchSession: @unchecked Sendable {
         }
 
         let currentPaused = shared.withLock { $0.pauseMode.isPaused }
-        let activeMods = activeModsForFrame ?? Self.currentActiveModifiers()
-        guard let matchedRule = ruleMatcher.match(
-            recognition: recognition,
-            frontmostBundleID: appSnap.bundleID,
-            isFullScreen: isFS,
-            isPaused: currentPaused,
-            systemPreferences: systemPreferences,
-            activeModifiers: activeMods
-        ) else {
+        if currentPaused {
+            recordDiagnostic(
+                trigger: recognition.primary,
+                modifiers: activeMods,
+                outcome: .blockedPaused,
+                bundleID: appSnap.bundleID,
+                forceNotify: false
+            )
+            return
+        }
+        if ruleMatcher.pauseInFullScreen && isFS {
+            recordDiagnostic(
+                trigger: recognition.primary,
+                modifiers: activeMods,
+                outcome: .blockedFullScreen,
+                bundleID: appSnap.bundleID,
+                forceNotify: false
+            )
+            return
+        }
+        if let bid = appSnap.bundleID, ruleMatcher.excludedAppBundleIDs.contains(bid) {
+            recordDiagnostic(
+                trigger: recognition.primary,
+                modifiers: activeMods,
+                outcome: .blockedExcludedApp,
+                bundleID: appSnap.bundleID,
+                forceNotify: false
+            )
             return
         }
 
-        switch matchedRule.trigger {
+        // Match exact active modifiers first; if user released a 2F-tap modifier key a few ms early on lift,
+        // fall back cleanly to the modifier held during touchdown.
+        var matchedMods = activeMods
+        var matchedRule = ruleMatcher.match(
+            recognition: recognition,
+            frontmostBundleID: appSnap.bundleID,
+            isFullScreen: isFS,
+            isPaused: false,
+            systemPreferences: systemPreferences,
+            activeModifiers: activeMods
+        )
+        if matchedRule == nil && activeMods.isEmpty && !recentTwoFingerMods.isEmpty {
+            if let fallbackRule = ruleMatcher.match(
+                recognition: recognition,
+                frontmostBundleID: appSnap.bundleID,
+                isFullScreen: isFS,
+                isPaused: false,
+                systemPreferences: systemPreferences,
+                activeModifiers: recentTwoFingerMods
+            ) {
+                matchedRule = fallbackRule
+                matchedMods = recentTwoFingerMods
+            }
+        }
+
+        guard let rule = matchedRule else {
+            if visActive {
+                recordDiagnostic(
+                    trigger: recognition.primary,
+                    modifiers: activeMods,
+                    outcome: .noMatchingRule,
+                    bundleID: appSnap.bundleID,
+                    forceNotify: false
+                )
+            }
+            return
+        }
+
+        if !PermissionManager.isAccessibilityGranted() {
+            recordDiagnostic(
+                trigger: rule.trigger,
+                modifiers: matchedMods,
+                outcome: .blockedAccessibility,
+                bundleID: appSnap.bundleID,
+                forceNotify: true
+            )
+            return
+        }
+
+        switch rule.trigger {
         case .trackpadTap(let f) where f == 2:
             twoFingerTiming.withLock { $0.lastTwoFingerTapRuleAt = recognizeWallClock }
         case .trackpadSwipe(let f, _) where f == 2:
@@ -895,7 +1060,14 @@ public final class MultitouchSession: @unchecked Sendable {
             break
         }
 
-        dispatchMatchedRule(matchedRule, recognizedAt: recognizeWallClock)
+        recordDiagnostic(
+            trigger: rule.trigger,
+            modifiers: matchedMods,
+            outcome: .matched(ruleName: rule.name),
+            bundleID: appSnap.bundleID,
+            forceNotify: false
+        )
+        dispatchMatchedRule(rule, recognizedAt: recognizeWallClock)
     }
 
     /// Synchronous O(1) zero-allocation decision for ClickTap (runs on ClickTap RunLoop thread).

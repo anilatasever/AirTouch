@@ -164,6 +164,9 @@
 "onboarding.accessibility.body" = "AirTouch yalnızca Erişilebilirlik izni kullanır. Klavye dinleme (Input Monitoring), ağ erişimi veya Ekran Kaydı izni gerekmez.";
 "onboarding.accessibility.granted" = "Erişilebilirlik İzni Verildi";
 "onboarding.accessibility.missing" = "Erişilebilirlik İzni Bekleniyor";
+"onboarding.accessibility.regrantHint" = "Not: Uygulama güncellendikten sonra Erişilebilirlik listesinde 'AirTouch' zaten açık görünüyorsa, anahtarı kapatıp tekrar açın (veya '-' ile silip '+' ile yeniden ekleyin). Kalıcı yerel imza için Terminal'de scripts/make_local_cert.sh çalıştırabilirsiniz.";
+"banner.accessibilityTitle" = "Erişilebilirlik İzni Aktif Değil — Hareketler Çalışmıyor";
+"banner.accessibilityBody" = "Güncelleme sonrası listede zaten açıksa AirTouch satırını kapatıp yeniden açın (veya silip tekrar ekleyin). İzin verildiğinde otomatik algılanır.";
 "onboarding.button.prompt" = "İzin İste";
 "onboarding.button.openSettings" = "Sistem Ayarlarını Aç";
 "onboarding.button.recheck" = "Yeniden Kontrol Et";
@@ -232,6 +235,14 @@
 "visualizer.subtitle" = "Yalnızca bu sekme açıkken 60 fps çalışır; ayarlar penceresi kapatıldığında bellekten tamamen serbest bırakılır.";
 "visualizer.palmRejected" = "Avuç İçi Reddi";
 "visualizer.typingGuard" = "Yazım Koruması Aktif";
+"visualizer.modifiersHeld" = "Değiştirici: %@";
+"visualizer.diag.matched" = "Eşleşti: %@";
+"visualizer.diag.noRule" = "Tanındı (Eşleşen kural yok)";
+"visualizer.diag.blockedAccessibility" = "Engellendi: Erişilebilirlik izni aktif değil";
+"visualizer.diag.blockedFullScreen" = "Engellendi: Tam ekran duraklatması açık";
+"visualizer.diag.blockedSecureInput" = "Engellendi: Güvenli Giriş (şifre alanı) aktif";
+"visualizer.diag.blockedPaused" = "Engellendi: AirTouch duraklatıldı";
+"visualizer.diag.blockedExcluded" = "Engellendi: Uygulama hariç tutulanlar listesinde";
 "visualizer.waitingTouch" = "Trackpad veya Magic Mouse'a dokunun…";
 "visualizer.resetCalibration" = "Kalibrasyonu Sıfırla";
 "visualizer.sensitivity" = "Hassasiyet Eşikleri";

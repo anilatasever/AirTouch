@@ -1,5 +1,6 @@
 import AirTouchCore
 import AppKit
+import Carbon.HIToolbox
 import CMultitouchBridge
 import CoreGraphics
 import Foundation
@@ -19,7 +20,9 @@ public enum EventPoster {
             return false
         }
         let location = CGEvent(source: nil)?.location ?? .zero
-        guard let source = CGEventSource(stateID: .hidSystemState) else { return false }
+        // Use private event source so physically held trigger modifiers (e.g. Control/Option)
+        // NEVER bleed into synthesized mouse clicks (e.g. Mouse Back Button 4 in Brave/Chrome).
+        guard let source = CGEventSource(stateID: .privateState) else { return false }
 
         func emit(
             down: CGEventType,
@@ -35,18 +38,20 @@ public enum EventPoster {
             }
             evDown.setIntegerValueField(.mouseEventClickState, value: clickState)
             evUp.setIntegerValueField(.mouseEventClickState, value: clickState)
+            evDown.setDoubleValueField(.mouseEventPressure, value: 1.0)
+            evUp.setDoubleValueField(.mouseEventPressure, value: 0.0)
             if let buttonNumber {
                 evDown.setIntegerValueField(.mouseEventButtonNumber, value: buttonNumber)
                 evUp.setIntegerValueField(.mouseEventButtonNumber, value: buttonNumber)
             }
-            if !flags.isEmpty {
-                evDown.flags = flags
-                evUp.flags = flags
-            }
+            // Always stamp flags explicitly (even when empty) to isolate from physical HID modifier keys.
+            evDown.flags = flags
+            evUp.flags = flags
             evDown.setIntegerValueField(.eventSourceUserData, value: syntheticEventTag)
             evUp.setIntegerValueField(.eventSourceUserData, value: syntheticEventTag)
-            evDown.post(tap: .cghidEventTap)
-            evUp.post(tap: .cghidEventTap)
+            evDown.post(tap: .cgSessionEventTap)
+            Thread.sleep(forTimeInterval: 0.006)
+            evUp.post(tap: .cgSessionEventTap)
             return true
         }
 
@@ -82,25 +87,30 @@ public enum EventPoster {
     public static func postMiddleMousePhase(_ type: CGEventType, at location: CGPoint) -> Bool {
         guard PermissionManager.isAccessibilityGranted(),
               !SecurityContextGuard.isSecureInputActive(),
-              let source = CGEventSource(stateID: .hidSystemState),
+              let source = CGEventSource(stateID: .privateState),
               let ev = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: location, mouseButton: .center) else {
             return false
         }
+        ev.flags = []
         ev.setIntegerValueField(.mouseEventButtonNumber, value: 2)
         ev.setIntegerValueField(.eventSourceUserData, value: syntheticEventTag)
-        ev.post(tap: .cghidEventTap)
+        ev.post(tap: .cgSessionEventTap)
         return true
     }
 
     @discardableResult
-    public static func postKeyboardShortcut(keyCode: UInt16, modifiers: KeyModifiers) -> Bool {
+    public static func postKeyboardShortcut(
+        keyCode: UInt16,
+        modifiers: KeyModifiers,
+        tap: CGEventTapLocation = .cgSessionEventTap
+    ) -> Bool {
         guard keyCode <= 0x7F,
               modifiers.isValid,
               PermissionManager.isAccessibilityGranted(),
               !SecurityContextGuard.isSecureInputActive() else {
             return false
         }
-        guard let source = CGEventSource(stateID: .hidSystemState) else { return false }
+        guard let source = CGEventSource(stateID: .privateState) else { return false }
         guard let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(keyCode), keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(keyCode), keyDown: false) else {
             return false
@@ -117,8 +127,9 @@ public enum EventPoster {
         down.setIntegerValueField(.eventSourceUserData, value: syntheticEventTag)
         up.setIntegerValueField(.eventSourceUserData, value: syntheticEventTag)
 
-        down.post(tap: .cghidEventTap)
-        up.post(tap: .cghidEventTap)
+        down.post(tap: tap)
+        Thread.sleep(forTimeInterval: 0.006)
+        up.post(tap: tap)
         return true
     }
 
@@ -128,7 +139,7 @@ public enum EventPoster {
         guard let safe = Action.validatedTypeText(raw),
               PermissionManager.isAccessibilityGranted(),
               !SecurityContextGuard.isSecureInputActive(),
-              let source = CGEventSource(stateID: .hidSystemState) else {
+              let source = CGEventSource(stateID: .privateState) else {
             return false
         }
         let units = Array(safe.utf16)
@@ -141,52 +152,124 @@ public enum EventPoster {
                   let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else {
                 return false
             }
+            down.flags = []
+            up.flags = []
             down.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
             up.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
             down.setIntegerValueField(.eventSourceUserData, value: syntheticEventTag)
             up.setIntegerValueField(.eventSourceUserData, value: syntheticEventTag)
-            down.post(tap: .cghidEventTap)
-            up.post(tap: .cghidEventTap)
+            down.post(tap: .cgSessionEventTap)
+            up.post(tap: .cgSessionEventTap)
             offset = end
         }
         return true
     }
 
+    /// Resolves the active keyboard layout's virtual keyCode for a given ASCII character
+    /// (so Turkish-Q, Turkish-F, German, French, and US layouts all map browser shortcuts accurately).
+    @MainActor
+    public static func resolveLayoutKeyCode(for target: Character) -> UInt16? {
+        guard let inputSource = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let rawPtr = TISGetInputSourceProperty(inputSource, kTISPropertyUnicodeKeyLayoutData) else {
+            return nil
+        }
+        let data = Unmanaged<CFData>.fromOpaque(rawPtr).takeUnretainedValue() as Data
+        guard data.count >= MemoryLayout<UCKeyboardLayout>.size else {
+            return nil
+        }
+        let keyboardType = UInt32(LMGetKbdType())
+        let targetLower = String(target).lowercased()
+
+        return data.withUnsafeBytes { rawBuf -> UInt16? in
+            guard let ptr = rawBuf.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else {
+                return nil
+            }
+            // Prefer primary keyboard keys (0..<65) before numeric keypad keys (65..<128)
+            for code: UInt16 in 0..<128 {
+                var deadKeyState: UInt32 = 0
+                var chars = [UniChar](repeating: 0, count: 4)
+                var actualLen = 0
+                let status = UCKeyTranslate(
+                    ptr,
+                    code,
+                    UInt16(kUCKeyActionDown),
+                    0,
+                    keyboardType,
+                    OptionBits(kUCKeyTranslateNoDeadKeysBit),
+                    &deadKeyState,
+                    chars.count,
+                    &actualLen,
+                    &chars
+                )
+                if status == noErr && actualLen == 1 {
+                    let s = String(utf16CodeUnits: chars, count: actualLen).lowercased()
+                    if s == targetLower {
+                        return code
+                    }
+                }
+            }
+            return nil
+        }
+    }
+
+    @MainActor
     @discardableResult
     public static func postBrowserAction(_ action: BrowserAction) -> Bool {
-        // Standard macOS virtual key codes (US ANSI layout):
-        // F=3, W=13, R=15, T=17, ==24, -=27, 0=29, ]=30, [=33, L=37, N=45, Tab=48
+        func key(_ ch: Character, fallback: UInt16) -> UInt16 {
+            resolveLayoutKeyCode(for: ch) ?? fallback
+        }
+
         switch action {
         case .newTab:
-            return postKeyboardShortcut(keyCode: 17, modifiers: [.command])
+            return postKeyboardShortcut(keyCode: key("t", fallback: 17), modifiers: [.command])
         case .closeTab:
-            return postKeyboardShortcut(keyCode: 13, modifiers: [.command])
+            return postKeyboardShortcut(keyCode: key("w", fallback: 13), modifiers: [.command])
         case .reopenClosedTab:
-            return postKeyboardShortcut(keyCode: 17, modifiers: [.command, .shift])
+            return postKeyboardShortcut(keyCode: key("t", fallback: 17), modifiers: [.command, .shift])
         case .nextTab:
             return postKeyboardShortcut(keyCode: 48, modifiers: [.control])
         case .previousTab:
             return postKeyboardShortcut(keyCode: 48, modifiers: [.control, .shift])
         case .back:
-            return postKeyboardShortcut(keyCode: 33, modifiers: [.command])
+            // Use Cmd+[ when directly reachable on the active layout (e.g. US ANSI);
+            // otherwise use universal Cmd+Left (works in Brave, Chrome, Safari, Firefox on Turkish Q/F/DE/FR!).
+            if let bracketCode = resolveLayoutKeyCode(for: "[") {
+                return postKeyboardShortcut(keyCode: bracketCode, modifiers: [.command])
+            }
+            return postKeyboardShortcut(keyCode: 123, modifiers: [.command])
         case .forward:
-            return postKeyboardShortcut(keyCode: 30, modifiers: [.command])
+            if let bracketCode = resolveLayoutKeyCode(for: "]") {
+                return postKeyboardShortcut(keyCode: bracketCode, modifiers: [.command])
+            }
+            return postKeyboardShortcut(keyCode: 124, modifiers: [.command])
         case .reload:
-            return postKeyboardShortcut(keyCode: 15, modifiers: [.command])
+            return postKeyboardShortcut(keyCode: key("r", fallback: 15), modifiers: [.command])
         case .focusAddressBar:
-            return postKeyboardShortcut(keyCode: 37, modifiers: [.command])
+            return postKeyboardShortcut(keyCode: key("l", fallback: 37), modifiers: [.command])
         case .newWindow:
-            return postKeyboardShortcut(keyCode: 45, modifiers: [.command])
+            return postKeyboardShortcut(keyCode: key("n", fallback: 45), modifiers: [.command])
         case .newPrivateWindow:
-            return postKeyboardShortcut(keyCode: 45, modifiers: [.command, .shift])
+            return postKeyboardShortcut(keyCode: key("n", fallback: 45), modifiers: [.command, .shift])
         case .zoomIn:
-            return postKeyboardShortcut(keyCode: 24, modifiers: [.command])
+            // Prefer primary '=' or '+' (keyCode < 65, e.g. US ANSI 24 or German 30), else keypad '+' (69 on Turkish-QWERTY-PC where 24 is '-')
+            let eq = resolveLayoutKeyCode(for: "=")
+            let plus = resolveLayoutKeyCode(for: "+")
+            let zoomInCode: UInt16
+            if let eq, eq < 65 {
+                zoomInCode = eq
+            } else if let plus, plus < 65 {
+                zoomInCode = plus
+            } else {
+                zoomInCode = plus ?? eq ?? 24
+            }
+            return postKeyboardShortcut(keyCode: zoomInCode, modifiers: [.command])
         case .zoomOut:
-            return postKeyboardShortcut(keyCode: 27, modifiers: [.command])
+            // Resolves to 24 on Turkish-QWERTY-PC and 27 on US ANSI
+            return postKeyboardShortcut(keyCode: key("-", fallback: 27), modifiers: [.command])
         case .zoomReset:
-            return postKeyboardShortcut(keyCode: 29, modifiers: [.command])
+            return postKeyboardShortcut(keyCode: key("0", fallback: 29), modifiers: [.command])
         case .findInPage:
-            return postKeyboardShortcut(keyCode: 3, modifiers: [.command])
+            return postKeyboardShortcut(keyCode: key("f", fallback: 3), modifiers: [.command])
         }
     }
 
@@ -273,16 +356,16 @@ public enum EventPoster {
             return false
 
         case .moveLeftSpace:
-            // Standard macOS Move Left a Space: Ctrl+Left (123)
-            return postKeyboardShortcut(keyCode: 123, modifiers: [.control])
+            // Standard macOS Move Left a Space: Ctrl+Left (123) at HID tap for WindowServer symbolic hotkeys
+            return postKeyboardShortcut(keyCode: 123, modifiers: [.control], tap: .cghidEventTap)
 
         case .moveRightSpace:
             // Standard macOS Move Right a Space: Ctrl+Right (124)
-            return postKeyboardShortcut(keyCode: 124, modifiers: [.control])
+            return postKeyboardShortcut(keyCode: 124, modifiers: [.control], tap: .cghidEventTap)
 
         case .spotlight:
             // Standard macOS Spotlight: Cmd+Space (49)
-            return postKeyboardShortcut(keyCode: 49, modifiers: [.command])
+            return postKeyboardShortcut(keyCode: 49, modifiers: [.command], tap: .cghidEventTap)
 
         case .notificationCenter:
             // Click menu bar clock item via Accessibility on ControlCenter (public AX API, no private IPC)
@@ -290,23 +373,23 @@ public enum EventPoster {
 
         case .screenshotSelection:
             // Standard macOS Screenshot Selection: Shift+Cmd+4 (21)
-            return postKeyboardShortcut(keyCode: 21, modifiers: [.shift, .command])
+            return postKeyboardShortcut(keyCode: 21, modifiers: [.shift, .command], tap: .cghidEventTap)
 
         case .screenshotFull:
             // Standard macOS Screenshot Full Screen: Shift+Cmd+3 (20)
-            return postKeyboardShortcut(keyCode: 20, modifiers: [.shift, .command])
+            return postKeyboardShortcut(keyCode: 20, modifiers: [.shift, .command], tap: .cghidEventTap)
 
         case .emojiPicker:
             // Standard macOS Emoji & Symbols: Ctrl+Cmd+Space (49)
-            return postKeyboardShortcut(keyCode: 49, modifiers: [.control, .command])
+            return postKeyboardShortcut(keyCode: 49, modifiers: [.control, .command], tap: .cghidEventTap)
 
         case .toggleDock:
             // Standard macOS Show/Hide Dock: Opt+Cmd+D (2)
-            return postKeyboardShortcut(keyCode: 2, modifiers: [.option, .command])
+            return postKeyboardShortcut(keyCode: 2, modifiers: [.option, .command], tap: .cghidEventTap)
 
         case .lockScreen:
             // Standard macOS Lock Screen: Ctrl+Cmd+Q (12)
-            return postKeyboardShortcut(keyCode: 12, modifiers: [.control, .command])
+            return postKeyboardShortcut(keyCode: 12, modifiers: [.control, .command], tap: .cghidEventTap)
 
         case .hideFrontApp:
             guard let app = NSWorkspace.shared.frontmostApplication,
