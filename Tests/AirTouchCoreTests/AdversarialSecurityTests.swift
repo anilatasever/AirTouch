@@ -137,7 +137,7 @@ struct AdversarialSecurityTests {
         let evilURLs = [
             "https://apple.com@evil.example/login",
             "https://user:secret@example.com/",
-            "file:///Users/anil/.ssh/id_rsa",
+            "file:///Users/example/.ssh/id_rsa",
             "javascript:alert(document.domain)",
             "x-apple.systempreferences:com.apple.preference.security",
             "shortcuts://run-shortcut?name=Evil",

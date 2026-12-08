@@ -1,6 +1,11 @@
 .build/
 .swiftpm/
 build/
+dist/
 *.xcodeproj
 .DS_Store
 AirTouch.app/
+*.zip
+*.dmg
+*.sha256
+
