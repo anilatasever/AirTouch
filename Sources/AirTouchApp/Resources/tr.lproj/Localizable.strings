@@ -219,13 +219,13 @@
 "general.profiles" = "Profil Yedekleme ve İçe Aktarma";
 "general.export" = "Profili Dışa Aktar (JSON)…";
 "general.import" = "Profili İçe Aktar (JSON)…";
-"general.importShortcutNotice" = "Güvenlik gereği içe aktarılan dış eylem kuralları (Kestirmeler, URL açma, Uygulama başlatma, Metin yazdırma) pasif eklendi. Etkinleştirmeden önce hedeflerini doğrulayıp onaylayın.";
+"general.importShortcutNotice" = "Güvenlik gereği içe aktarılan; Kestirme çalıştıran, URL açan, uygulama başlatan, metin yazan, klavye kısayolu gönderen, uygulamadan çıkan veya pencere kapatan kurallar pasif eklendi. Etkinleştirmeden önce hedeflerini doğrulayıp onaylayın.";
 "import.previewTitle" = "Profil İçe Aktarma Önizlemesi";
 "import.previewSummary" = "Bu profilde %d hareket kuralı ve %d hariç tutulan uygulama bulunuyor.";
 "import.previewLocked" = "%d dış eylem kuralı güvenlik gereği pasif olarak eklenecek ve manuel onay gerektirecek.";
 "import.mergeRules" = "Mevcut Kurallarla Birleştir";
 "import.replaceAll" = "Profilin Üzerine Yaz";
-"confirm.title" = "Dış Eylem Kuralını Onayla";
+"confirm.title" = "İçe Aktarılan Kuralı Onayla";
 "confirm.message" = "\"%@\" kuralını etkinleştirmeden önce çalıştıracağı hedefi doğrulayın:\n\n%@";
 "confirm.warningEditor" = "Bu kural dış profil dosyasından içe aktarıldı. Kaydetseniz bile listeden 'Onayla ve Etkinleştir' ile onaylanana kadar pasif kalır.";
 "general.secureInputInactive" = "Normal (Güvenli Giriş Yok)";

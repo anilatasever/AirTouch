@@ -14,7 +14,9 @@ on:
         required: true
 
 permissions:
-  contents: write
+  contents: write       # upload release assets
+  id-token: write       # sign the build-provenance attestation (Sigstore)
+  attestations: write   # store the attestation on GitHub
 
 concurrency:
   group: release-${{ github.event.release.tag_name || github.event.inputs.tag }}
@@ -28,6 +30,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           ref: ${{ github.event.release.tag_name || github.event.inputs.tag }}
+          persist-credentials: false
       - name: Run test suite
         run: ./scripts/test.sh
       - name: Package universal release (build + hardening checks + zip + sha256)
@@ -35,9 +38,14 @@ jobs:
           AIRTOUCH_SIGN_IDENTITY: "-"
           AIRTOUCH_UNIVERSAL: "1"
         run: ./scripts/package_release.sh
+      - name: Attest build provenance (verifiable with `gh attestation verify`)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*.zip
       - name: Upload to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.event.release.tag_name || github.event.inputs.tag }}
         run: |
           if ! gh release view "$TAG" >/dev/null 2>&1; then

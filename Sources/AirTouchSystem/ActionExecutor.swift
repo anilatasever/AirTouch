@@ -52,6 +52,11 @@ public final class ActionExecutor {
         guard action.isValid else { return false }
         // Never inject actions while Secure Event Input is active (password fields, sudo, Keychain, Touch ID)
         guard !SecurityContextGuard.isSecureInputActive() else { return false }
+        // Re-check the frontmost app at execution time (not only at gesture-match time): focus can move
+        // to a protected security/credential app between recognition and this MainActor hop.
+        if SecurityContextGuard.isProtectedSecurityApp(NSWorkspace.shared.frontmostApplication?.bundleIdentifier) {
+            return false
+        }
 
         switch action {
         case .mouseClick(let kind):

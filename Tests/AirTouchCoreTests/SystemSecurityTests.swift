@@ -32,7 +32,12 @@ struct SystemSecurityTests {
             "com.apple.LocalAuthentication.UIAgent",
             "com.apple.loginwindow",
             "com.apple.ScreenSaver.Engine",
-            "com.apple.authorizationhost"
+            "com.apple.authorizationhost",
+            "com.apple.keychainaccess",
+            "com.apple.Passwords",
+            "com.apple.systempreferences",
+            "com.1password.1password",
+            "com.bitwarden.desktop"
         ]
         for bid in protected {
             #expect(SecurityContextGuard.isProtectedSecurityApp(bid), "Expected protected: \(bid)")

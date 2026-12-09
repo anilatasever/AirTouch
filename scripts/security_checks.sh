@@ -56,6 +56,9 @@ fi
 
 # 5. Zero forbidden shell, AppleScript, network, IPC listener, pasteboard, Keychain, HID-open, or logging APIs in Sources/
 FORBIDDEN_PATTERN="((^|[^A-Za-z0-9_])/bin/(sh|zsh|bash)\b|NSTask|NSAppleScript|URLSession|NWConnection|CFStreamCreatePair|IOHIDManagerOpen|NSPasteboard|CFMessagePortCreateLocal|NSXPCListener|NSDistributedNotificationCenter|SecItemCopyMatching|\b(print|debugPrint|NSLog|os_log)\s*\(|dlopen\([^k])"
+# Indirect network paths that do not show up in `otool -L` (Foundation loads CFNetwork lazily):
+# URL loading APIs, sockets, reachability/path monitors, web views, and remote `contentsOf:` reads.
+FORBIDDEN_PATTERN="${FORBIDDEN_PATTERN}|URLRequest|NSURLConnection|NSURLSession|CFSocket|CFHost|SCNetworkReachability|NWPathMonitor|NWListener|NWBrowser|WKWebView|SFSafariViewController|contentsOf: *URL\(string"
 if grep -rnE "$FORBIDDEN_PATTERN" "$ROOT_DIR/Sources" >/dev/null 2>&1; then
     fail "Forbidden shell/network/IPC/pasteboard/AppleScript/HID-open/logging pattern found in Sources/"
     grep -rnE "$FORBIDDEN_PATTERN" "$ROOT_DIR/Sources"

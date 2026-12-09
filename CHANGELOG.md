@@ -4,6 +4,15 @@ All notable changes to **AirTouch** are documented in this file.
 
 ## [Unreleased]
 
+### Security
+- **Imported profiles can no longer silently bind destructive input.** Imported rules that send **keyboard shortcuts**, *Quit App*, or *Close Window* are now locked until confirmed, like Shortcuts / Open URL / Launch App / Type Text already were (e.g. a shared profile could previously map a 3-finger tap to ⌥⇧⌘⌫ "Empty Trash").
+- **More protected apps:** Keychain Access, Passwords, System Settings, 1Password, Bitwarden, and KeePassXC are now treated like macOS authentication UI: no injected input, window manipulation, or quitting.
+- The protected-app check is repeated at execution time, closing a window where focus could move to a protected app between gesture recognition and action execution.
+- `security_checks.sh` now also scans sources for indirect network paths not visible in `otool -L` (`URLRequest`, `NSURLSession`, sockets, reachability, web views, remote `contentsOf:` reads).
+- Release builds publish a signed **build-provenance attestation** (`gh attestation verify`); CI checkouts no longer persist the GitHub token; Dependabot keeps workflow actions updated.
+- Landing page: strict Content-Security-Policy (no external resources, no network requests) and `no-referrer`.
+- First-launch instructions now remove only the quarantine flag (`xattr -dr com.apple.quarantine`) instead of all extended attributes, and README documents checksum + provenance verification.
+
 ### Removed
 - Homebrew cask template (`packaging/homebrew/`): AirTouch is distributed only via GitHub Releases.
 

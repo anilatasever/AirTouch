@@ -86,15 +86,22 @@ Detaylar için [`SECURITY.md`](SECURITY.md) dosyasını inceleyin.
 ### Seçenek 1: Hazır Beta Sürümünü İndir (Apple Silicon + Intel · macOS 14+)
 
 1. [**GitHub Releases**](https://github.com/anilatasever/AirTouch/releases/latest) sayfasından `AirTouch-v2.0.2-macOS-universal.zip` dosyasını indirin.
-2. Zip’ten çıkarıp `AirTouch.app` uygulamasını `/Applications` klasörüne taşıyın.
-3. **İlk Açılış (İmzasız Açık Kaynak Beta Notu):**
+2. **Önerilir — indirdiğiniz dosyayı doğrulayın** (sürüm sayfasındaki `.sha256` dosyasını da indirin):
+   ```bash
+   shasum -a 256 -c AirTouch-v2.0.2-macOS-universal.zip.sha256
+   # v2.0.2 sonrasındaki sürümlerde imzalı GitHub derleme kaynağı (provenance) kaydı da bulunur:
+   gh attestation verify AirTouch-*-macOS-universal.zip --repo anilatasever/AirTouch
+   ```
+   Bu kayıt, zip dosyasının birinin bilgisayarında değil, bu reponun herkese açık GitHub Actions iş akışında etiketlenmiş kaynaktan derlendiğini kanıtlar.
+3. Zip’ten çıkarıp `AirTouch.app` uygulamasını `/Applications` klasörüne taşıyın.
+4. **İlk Açılış (İmzasız Açık Kaynak Beta Notu):**
    Apple Developer Notarization ($99/yıl) desteği sağlanana kadar uygulama ad-hoc imzalıdır. İlk açılış için şu iki yoldan birini kullanın:
    - **Sistem Ayarları:** Uygulamayı açmayı deneyin → **Sistem Ayarları → Gizlilik ve Güvenlik → Yine de Aç**
    - **Terminal:**
      ```bash
-     xattr -cr /Applications/AirTouch.app
+     xattr -dr com.apple.quarantine /Applications/AirTouch.app
      ```
-4. Uygulama içindeki yönlendirmeden **Erişilebilirlik (Accessibility)** iznini verin.
+5. Uygulama içindeki yönlendirmeden **Erişilebilirlik (Accessibility)** iznini verin.
 
 ### Seçenek 2: Kaynak Koddan Derle
 

@@ -169,15 +169,22 @@ See [`SECURITY.md`](SECURITY.md) for the complete security architecture and vuln
 ### Option 1: Download Pre-Built Beta Release (Fastest)
 
 1. Download the latest `AirTouch-v2.0.2-macOS-universal.zip` (Apple Silicon + Intel) from [**GitHub Releases**](https://github.com/anilatasever/AirTouch/releases/latest).
-2. Unzip and move `AirTouch.app` into `/Applications`.
-3. **First Launch (Unsigned Indie Beta Notice):**
+2. **Recommended — verify the download** (also grab the matching `.sha256` file from the release):
+   ```bash
+   shasum -a 256 -c AirTouch-v2.0.2-macOS-universal.zip.sha256
+   # Releases after v2.0.2 also carry a signed GitHub build-provenance attestation:
+   gh attestation verify AirTouch-*-macOS-universal.zip --repo anilatasever/AirTouch
+   ```
+   The attestation proves the zip was built by this repository's public GitHub Actions workflow from the tagged source, not on someone's laptop.
+3. Unzip and move `AirTouch.app` into `/Applications`.
+4. **First Launch (Unsigned Indie Beta Notice):**
    AirTouch is currently an **unsigned open-source beta** while community support funds the annual Apple Developer Program ($99/yr) for Developer ID Notarization. Open it once using either method:
    - **System Settings:** Try opening `AirTouch.app` → open **System Settings → Privacy & Security** → scroll down and click **Open Anyway**.
    - **Terminal:**
      ```bash
-     xattr -cr /Applications/AirTouch.app
+     xattr -dr com.apple.quarantine /Applications/AirTouch.app
      ```
-4. Grant **Accessibility** permission when prompted inside AirTouch's onboarding screen.
+5. Grant **Accessibility** permission when prompted inside AirTouch's onboarding screen.
 
 ### Option 2: Build & Verify from Source (Developers)
 

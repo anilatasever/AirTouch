@@ -270,12 +270,18 @@ public enum Action: Codable, Sendable, Equatable, Hashable {
         return false
     }
 
-    /// Actions that invoke external executables, open web links, launch external apps,
-    /// or type arbitrary text must remain disabled until explicitly reviewed & confirmed when imported from JSON.
+    /// Actions that invoke external executables, open web links, launch external apps, type arbitrary
+    /// text, inject arbitrary keyboard shortcuts (e.g. ⌘⌫ "Move to Trash", ⌥⇧⌘⌫ "Empty Trash"),
+    /// quit apps, or close windows must remain disabled until explicitly reviewed & confirmed when
+    /// imported from an untrusted JSON profile.
     public var requiresImportConfirmation: Bool {
         switch self {
-        case .runShortcut, .openURL, .launchApp, .typeText:
+        case .runShortcut, .openURL, .launchApp, .typeText, .keyboardShortcut:
             return true
+        case .desktop(let desktopAction):
+            return desktopAction == .quitFrontApp
+        case .window(let windowAction):
+            return windowAction == .close
         default:
             return false
         }

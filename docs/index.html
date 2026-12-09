@@ -3,6 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <!-- Only same-origin images and this page's inline code may run; no external scripts, fonts,
+       trackers, frames, form posts, or network requests (connect-src 'none'). -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; font-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+  <meta name="referrer" content="no-referrer" />
   <title>AirTouch — Native macOS Multitouch Gestures &amp; Window Manager</title>
   <meta name="description" content="Native Swift 6 macOS multitouch gesture engine &amp; 34-layout window manager. Trackpad, Magic Mouse, Workflow Presets, 100% offline, zero telemetry, open source (GPLv3)." />
   <meta property="og:type" content="website" />
@@ -507,7 +511,7 @@
             Download the zip, move AirTouch.app to /Applications, and run once:
           </p>
           <div class="code-box">
-            <code id="xattrCmd">xattr -cr /Applications/AirTouch.app</code>
+            <code id="xattrCmd">xattr -dr com.apple.quarantine /Applications/AirTouch.app</code>
             <button class="copy-btn" type="button" onclick="copyCmd()" data-en="Copy" data-tr="Kopyala">Copy</button>
           </div>
           <p data-en="Or try opening AirTouch.app once, then go to System Settings → Privacy &amp; Security → Open Anyway. Prefer building from source? Run ./scripts/bundle.sh after cloning."
