@@ -159,7 +159,7 @@ See [`SECURITY.md`](SECURITY.md) for the complete security architecture and vuln
 - **Private Apple framework:** Raw touch data comes from Apple's private `MultitouchSupport.framework` (the same approach used by every third-party multitouch utility). Apple does not document it, so a future macOS update could break gesture input until AirTouch is updated. Window management uses only public Accessibility APIs.
 - **Supported:** macOS 14 Sonoma or later. If gestures stop working after a macOS update, please [open an issue](https://github.com/anilatasever/AirTouch/issues/new/choose) with your macOS version.
 - **Unsigned beta:** Until Developer ID notarization is funded, macOS Gatekeeper will warn on first launch (see below).
-- **No update checks, ever:** AirTouch never connects to the internet, so it cannot tell you about new versions. Watch the repository's *Releases* (GitHub → Watch → Custom → Releases) or use Homebrew to stay up to date.
+- **No update checks, ever:** AirTouch never connects to the internet, so it cannot tell you about new versions. Watch the repository's *Releases* (GitHub → Watch → Custom → Releases) to be notified of new versions.
 - **Upgrading from v2.0.1 or earlier:** the bundle identifier changed, so macOS asks for Accessibility permission once more. Your settings are kept.
 
 ---
