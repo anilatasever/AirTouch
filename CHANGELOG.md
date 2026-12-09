@@ -4,6 +4,8 @@ All notable changes to **AirTouch** are documented in this file.
 
 ## [Unreleased]
 
+## [2.0.3] — 2026-12-09
+
 ### Security
 - **Imported profiles can no longer silently bind destructive input.** Imported rules that send **keyboard shortcuts**, *Quit App*, or *Close Window* are now locked until confirmed, like Shortcuts / Open URL / Launch App / Type Text already were (e.g. a shared profile could previously map a 3-finger tap to ⌥⇧⌘⌫ "Empty Trash").
 - **More protected apps:** Keychain Access, Passwords, System Settings, 1Password, Bitwarden, and KeePassXC are now treated like macOS authentication UI: no injected input, window manipulation, or quitting.

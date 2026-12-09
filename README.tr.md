@@ -21,7 +21,7 @@
 
 <p align="center">
   <a href="https://anilatasever.github.io/AirTouch/"><strong>Web Sitesi</strong></a> ·
-  <a href="https://github.com/anilatasever/AirTouch/releases/latest"><strong>v2.0.2 Beta İndir</strong></a> ·
+  <a href="https://github.com/anilatasever/AirTouch/releases/latest"><strong>v2.0.3 Beta İndir</strong></a> ·
   <a href="SECURITY.md"><strong>Güvenlik Modeli</strong></a> ·
   <a href="README.md"><strong>English README</strong></a>
 </p>
@@ -57,7 +57,7 @@ Mac kullanıcıları genellikle trackpad hareketleri ve pencere yönetimi için 
 
 ## Doğrulanabilir Güvenlik ve Gizlilik
 
-Erişilebilirlik (Accessibility) izni isteyen macOS uygulamalarında kör güven yerine kanıtlanabilir güvenlik sunar. Her push’ta [GitHub Actions](https://github.com/anilatasever/AirTouch/actions/workflows/ci.yml) üzerinde **82 test (ASan + UBSan + TSan)** ve **22 otomatik ikili/kaynak sertleştirme kontrolü** (`./scripts/security_checks.sh`) çalışır; sürüm zip’leri etiketlenmiş kaynaktan CI tarafından derlenir.
+Erişilebilirlik (Accessibility) izni isteyen macOS uygulamalarında kör güven yerine kanıtlanabilir güvenlik sunar. Her push’ta [GitHub Actions](https://github.com/anilatasever/AirTouch/actions/workflows/ci.yml) üzerinde **83 test (ASan + UBSan + TSan)** ve **22 otomatik ikili/kaynak sertleştirme kontrolü** (`./scripts/security_checks.sh`) çalışır; sürüm zip’leri etiketlenmiş kaynaktan CI tarafından derlenir.
 
 > Bunlar projenin kendi otomatik kontrolleridir — bağımsız bir güvenlik **denetimi değildir**. Bağımsız incelemelere açığız; bkz. [`SECURITY.md`](SECURITY.md).
 
@@ -85,10 +85,10 @@ Detaylar için [`SECURITY.md`](SECURITY.md) dosyasını inceleyin.
 
 ### Seçenek 1: Hazır Beta Sürümünü İndir (Apple Silicon + Intel · macOS 14+)
 
-1. [**GitHub Releases**](https://github.com/anilatasever/AirTouch/releases/latest) sayfasından `AirTouch-v2.0.2-macOS-universal.zip` dosyasını indirin.
+1. [**GitHub Releases**](https://github.com/anilatasever/AirTouch/releases/latest) sayfasından `AirTouch-v2.0.3-macOS-universal.zip` dosyasını indirin.
 2. **Önerilir — indirdiğiniz dosyayı doğrulayın** (sürüm sayfasındaki `.sha256` dosyasını da indirin):
    ```bash
-   shasum -a 256 -c AirTouch-v2.0.2-macOS-universal.zip.sha256
+   shasum -a 256 -c AirTouch-v2.0.3-macOS-universal.zip.sha256
    # v2.0.2 sonrasındaki sürümlerde imzalı GitHub derleme kaynağı (provenance) kaydı da bulunur:
    gh attestation verify AirTouch-*-macOS-universal.zip --repo anilatasever/AirTouch
    ```

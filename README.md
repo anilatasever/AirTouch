@@ -21,7 +21,7 @@
 
 <p align="center">
   <a href="https://anilatasever.github.io/AirTouch/"><strong>Website</strong></a> ·
-  <a href="https://github.com/anilatasever/AirTouch/releases/latest"><strong>Download v2.0.2 Beta</strong></a> ·
+  <a href="https://github.com/anilatasever/AirTouch/releases/latest"><strong>Download v2.0.3 Beta</strong></a> ·
   <a href="SECURITY.md"><strong>Security Model</strong></a> ·
   <a href="#installation"><strong>Install</strong></a> ·
   <a href="README.tr.md"><strong>Türkçe README</strong></a>
@@ -103,7 +103,7 @@ flowchart LR
 
 ## Auditable Security & Privacy
 
-Because macOS gesture and window tools require **Accessibility** permission, AirTouch is designed for independent verification rather than blind trust. Every push runs **82 tests under ASan, UBSan, and TSan** plus **22 automated binary & source hardening checks** (`./scripts/security_checks.sh`) on [GitHub Actions](https://github.com/anilatasever/AirTouch/actions/workflows/ci.yml), and release zips are built by CI from tagged source.
+Because macOS gesture and window tools require **Accessibility** permission, AirTouch is designed for independent verification rather than blind trust. Every push runs **83 tests under ASan, UBSan, and TSan** plus **22 automated binary & source hardening checks** (`./scripts/security_checks.sh`) on [GitHub Actions](https://github.com/anilatasever/AirTouch/actions/workflows/ci.yml), and release zips are built by CI from tagged source.
 
 > These are automated, self-maintained checks — **not** a third-party security audit. Independent reviews are very welcome; see [`SECURITY.md`](SECURITY.md).
 
@@ -168,10 +168,10 @@ See [`SECURITY.md`](SECURITY.md) for the complete security architecture and vuln
 
 ### Option 1: Download Pre-Built Beta Release (Fastest)
 
-1. Download the latest `AirTouch-v2.0.2-macOS-universal.zip` (Apple Silicon + Intel) from [**GitHub Releases**](https://github.com/anilatasever/AirTouch/releases/latest).
+1. Download the latest `AirTouch-v2.0.3-macOS-universal.zip` (Apple Silicon + Intel) from [**GitHub Releases**](https://github.com/anilatasever/AirTouch/releases/latest).
 2. **Recommended — verify the download** (also grab the matching `.sha256` file from the release):
    ```bash
-   shasum -a 256 -c AirTouch-v2.0.2-macOS-universal.zip.sha256
+   shasum -a 256 -c AirTouch-v2.0.3-macOS-universal.zip.sha256
    # Releases after v2.0.2 also carry a signed GitHub build-provenance attestation:
    gh attestation verify AirTouch-*-macOS-universal.zip --repo anilatasever/AirTouch
    ```
@@ -213,7 +213,7 @@ open /Applications/AirTouch.app
 ## Development & Testing
 
 ```bash
-# Standard test suite (82 tests across 8 suites, warnings treated as errors)
+# Standard test suite (83 tests across 8 suites, warnings treated as errors)
 ./scripts/test.sh
 
 # AddressSanitizer + UndefinedBehaviorSanitizer
