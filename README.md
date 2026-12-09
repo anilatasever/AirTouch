@@ -21,7 +21,7 @@
 
 <p align="center">
   <a href="https://anilatasever.github.io/AirTouch/"><strong>Website</strong></a> ·
-  <a href="https://github.com/anilatasever/AirTouch/releases/latest"><strong>Download v2.0.1 Beta</strong></a> ·
+  <a href="https://github.com/anilatasever/AirTouch/releases/latest"><strong>Download v2.0.2 Beta</strong></a> ·
   <a href="SECURITY.md"><strong>Security Model</strong></a> ·
   <a href="#installation"><strong>Install</strong></a> ·
   <a href="README.tr.md"><strong>Türkçe README</strong></a>
@@ -149,7 +149,7 @@ See [`SECURITY.md`](SECURITY.md) for the complete security architecture and vuln
 ## Requirements
 
 - **macOS 14.0 (Sonoma)** or later
-- **Apple Silicon** for v2.0.1 pre-built zips; releases built by CI from the next version on are **universal (Apple Silicon + Intel)**. You can also build from source with Swift 6 / Xcode Command Line Tools (`AIRTOUCH_UNIVERSAL=1 ./scripts/bundle.sh` for a universal build).
+- **Apple Silicon or Intel** Mac: pre-built releases from v2.0.2 on are **universal**, built and verified by GitHub Actions from the tagged source. You can also build from source with Swift 6 / Xcode Command Line Tools (`AIRTOUCH_UNIVERSAL=1 ./scripts/bundle.sh` for a universal build).
 - **Accessibility permission** (`System Settings → Privacy & Security → Accessibility`)
 
 ---
@@ -168,7 +168,7 @@ See [`SECURITY.md`](SECURITY.md) for the complete security architecture and vuln
 
 ### Option 1: Download Pre-Built Beta Release (Fastest)
 
-1. Download the latest `AirTouch-v2.0.1-macOS-arm64.zip` from [**GitHub Releases**](https://github.com/anilatasever/AirTouch/releases/latest).
+1. Download the latest `AirTouch-v2.0.2-macOS-universal.zip` (Apple Silicon + Intel) from [**GitHub Releases**](https://github.com/anilatasever/AirTouch/releases/latest).
 2. Unzip and move `AirTouch.app` into `/Applications`.
 3. **First Launch (Unsigned Indie Beta Notice):**
    AirTouch is currently an **unsigned open-source beta** while community support funds the annual Apple Developer Program ($99/yr) for Developer ID Notarization. Open it once using either method:

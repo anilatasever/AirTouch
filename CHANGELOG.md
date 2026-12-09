@@ -2,11 +2,11 @@
 
 All notable changes to **AirTouch** are documented in this file.
 
-## [Unreleased]
+## [2.0.2] — 2026-12-09
 
 ### Added
 - **GitHub Actions CI** (`.github/workflows/ci.yml`): test matrix (default, ASan + UBSan, TSan) plus a hardened universal release build and `security_checks.sh` on every push and pull request; README badges now reflect real CI status.
-- **CI-built releases** (`.github/workflows/release.yml`): pushing a `v*` tag builds, verifies, and uploads the release zip + SHA-256 from GitHub's macOS runners.
+- **CI-built releases** (`.github/workflows/release.yml`): publishing a GitHub release builds, verifies, and attaches the release zip + SHA-256 from GitHub's macOS runners.
 - **Universal (Apple Silicon + Intel) builds** via `AIRTOUCH_UNIVERSAL=1` in `scripts/bundle.sh` / `scripts/package_release.sh`.
 - **Homebrew cask** template (`packaging/homebrew/airtouch.rb`) and GitHub Sponsors `FUNDING.yml`.
 - README **Known Limitations** section (private `MultitouchSupport.framework` dependency, unsigned beta).
