@@ -47,6 +47,10 @@ public struct ClickTapOptions: Sendable, Equatable {
 /// - Opt-in Drag-to-Snap window edge/corner snapping (drag mask enabled ONLY when opt-in active!)
 /// Tracks suppressed down-events so matching `mouseUp` is always suppressed (zero orphan mouseUp).
 /// Automatically re-enables ONLY on `.tapDisabledByTimeout` (never overrides `.tapDisabledByUserInput`).
+///
+/// Concurrency safety (`@unchecked Sendable`): lifecycle state (`state`) is guarded by `lock`;
+/// per-event suppression flags are touched exclusively on the dedicated tap RunLoop thread;
+/// all callbacks handed in by the owner are `@Sendable`.
 public final class ClickTapManager: @unchecked Sendable {
     public typealias PhysicalClickNotifier = @Sendable (DeviceKind, UInt64) -> Void
     public typealias ClickRuleHandler = @Sendable (GestureTrigger, KeyModifiers) -> Bool
@@ -55,6 +59,7 @@ public final class ClickTapManager: @unchecked Sendable {
     public typealias StatusObserver = @Sendable (ClickTapStatus) -> Void
     public typealias DragEventHandler = @Sendable (CGPoint) -> Void
 
+    /// `@unchecked Sendable`: the only mutable field (`manager`) is guarded by `lock`.
     private final class TapCallbackBox: @unchecked Sendable {
         private let lock = NSLock()
         private weak var manager: ClickTapManager?
@@ -76,6 +81,8 @@ public final class ClickTapManager: @unchecked Sendable {
         }
     }
 
+    /// `@unchecked Sendable` because it holds Thread/CFRunLoop/CFMachPort handles;
+    /// it is only ever accessed while holding `ClickTapManager.lock`.
     private struct RuntimeState: @unchecked Sendable {
         var thread: Thread?
         var runLoop: CFRunLoop?

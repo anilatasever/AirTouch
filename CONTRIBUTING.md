@@ -37,6 +37,10 @@ Before opening a pull request, make sure your changes preserve all invariants en
 5. **Bilingual Parity:** Any UI string added to `Sources/AirTouchApp/Resources/en.lproj/Localizable.strings` must have a matching key in `tr.lproj/Localizable.strings` (enforced by unit tests).
 6. **Zero Warnings:** Code must compile cleanly under Swift 6 with `-warnings-as-errors` and pass Clang Static Analyzer on `CMultitouchBridge.c`.
 
+## Continuous Integration
+
+Every pull request runs the full test matrix (default, ASan + UBSan, TSan) and a universal release build followed by `scripts/security_checks.sh` on GitHub Actions (`.github/workflows/ci.yml`). Please make sure CI is green before requesting review.
+
 ## Licensing
 
 By submitting a pull request, you agree that your contributions will be licensed under the project's **GNU General Public License v3.0 (GPL-3.0)**.

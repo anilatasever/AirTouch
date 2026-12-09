@@ -12,8 +12,7 @@
 
 <p align="center">
   <a href="https://github.com/anilatasever/AirTouch/releases/latest"><img src="https://img.shields.io/github/v/release/anilatasever/AirTouch?label=release&color=4f8cff" alt="Latest Release" /></a>
-  <img src="https://img.shields.io/badge/tests-78%20passing%20(ASan%20%C2%B7%20UBSan%20%C2%B7%20TSan)-22c55e" alt="78 Sanitizer Tests Passing" />
-  <a href="SECURITY.md"><img src="https://img.shields.io/badge/security%20audit-22%2F22%20passed-22c55e" alt="22 Security Checks Passed" /></a>
+  <a href="https://github.com/anilatasever/AirTouch/actions/workflows/ci.yml"><img src="https://github.com/anilatasever/AirTouch/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI: tests (ASan · UBSan · TSan) + hardening checks" /></a>
   <img src="https://img.shields.io/badge/macOS-14.0%2B-111520?logo=apple&logoColor=white" alt="macOS 14.0+" />
   <img src="https://img.shields.io/badge/Swift-6.0-F05138?logo=swift&logoColor=white" alt="Swift 6" />
   <img src="https://img.shields.io/badge/network-0%20bytes%20(offline)-22c55e" alt="Zero Network" />
@@ -23,7 +22,7 @@
 <p align="center">
   <a href="https://anilatasever.github.io/AirTouch/"><strong>Website</strong></a> ·
   <a href="https://github.com/anilatasever/AirTouch/releases/latest"><strong>Download v2.0.1 Beta</strong></a> ·
-  <a href="SECURITY.md"><strong>Security Audit</strong></a> ·
+  <a href="SECURITY.md"><strong>Security Model</strong></a> ·
   <a href="#installation"><strong>Install</strong></a> ·
   <a href="README.tr.md"><strong>Türkçe README</strong></a>
 </p>
@@ -36,18 +35,19 @@
 
 ## Why AirTouch?
 
-Mac power users often end up paying for two separate closed-source tools (a multitouch utility + a window manager) or wrestling with complex legacy interfaces. **AirTouch** combines both into one fast, modern, independently auditable **2.2 MB** native macOS app:
+Mac power users often combine a multitouch utility with a separate window manager. **AirTouch** puts trackpad / Magic Mouse gestures and window tiling into one small (**2.2 MB**), fully offline, open-source native app.
 
-| Feature | **AirTouch** | Multitouch + Rectangle Pro | BetterTouchTool |
-| :--- | :---: | :---: | :---: |
-| Trackpad (2–5F), Tip-Tap & Corner Gestures | **✓** | ✓ | ✓ |
-| Magic Mouse & Mouse Buttons (`B3–B5`) | **✓** | ✓ | ✓ |
-| Built-in 34 Window Layouts + Drag-to-Snap | **✓** | ✓ *(2 separate apps)* | ✓ |
-| One-Click Conflict-Free Workflow Presets | **✓** | — | — |
-| Live 60fps Gesture Animations & Touch Studio | **✓** | — | — |
-| Open Source & Auditable (GPLv3) | **✓** | — | — |
-| Zero Network Frameworks Linked (`otool -L` verified) | **✓** | — | — |
-| Price | **Free (GPLv3)** | ~$30 combined | $12–$24 |
+There are great tools in this space already — here is how AirTouch relates to them:
+
+| | **AirTouch** | Rectangle | Multitouch + Rectangle Pro | BetterTouchTool |
+| :--- | :---: | :---: | :---: | :---: |
+| Trackpad & Magic Mouse gestures | **✓** | — | ✓ | ✓ |
+| Window snapping & Drag-to-Snap | **✓** | ✓ | ✓ | ✓ |
+| Gestures + windows in one app | **✓** | — | — *(2 apps)* | ✓ |
+| Open source | **✓ (GPLv3)** | ✓ (MIT) | — | — |
+| Price | **Free** | Free | Paid | Paid |
+
+If you only need keyboard-driven window snapping, [Rectangle](https://github.com/rxhanson/Rectangle) is excellent. AirTouch is for people who want **gestures and window management together**, without network access or subscriptions.
 
 ---
 
@@ -103,7 +103,9 @@ flowchart LR
 
 ## Auditable Security & Privacy
 
-Because macOS gesture and window tools require **Accessibility** permission, AirTouch is designed for independent verification rather than blind trust. Every release is verified with **78 tests under ASan, UBSan, and TSan** plus an automated **22-check binary & source security audit** (`./scripts/security_checks.sh`):
+Because macOS gesture and window tools require **Accessibility** permission, AirTouch is designed for independent verification rather than blind trust. Every push runs **78 tests under ASan, UBSan, and TSan** plus **22 automated binary & source hardening checks** (`./scripts/security_checks.sh`) on [GitHub Actions](https://github.com/anilatasever/AirTouch/actions/workflows/ci.yml), and release zips are built by CI from tagged source.
+
+> These are automated, self-maintained checks — **not** a third-party security audit. Independent reviews are very welcome; see [`SECURITY.md`](SECURITY.md).
 
 - **Zero network frameworks linked:** Verified via `otool -L` and `nm -u` (no `CFNetwork`, `Network.framework`, `WebKit`, or raw sockets).
 - **Zero keystroke logging:** Never registers global keyboard `CGEventTap` masks (`keyDown`/`keyUp`/`flagsChanged`).
@@ -114,7 +116,7 @@ Because macOS gesture and window tools require **Accessibility** permission, Air
 <summary><strong>See all 22 automated checks verified by <code>./scripts/security_checks.sh</code></strong></summary>
 
 ```text
-[PASS] Mach-O binary is thin ARM64 with PIE enabled
+[PASS] Mach-O binary contains ARM64 and every slice has PIE enabled
 [PASS] No unsafe LC_RPATH entries (@loader_path / build paths stripped)
 [PASS] Zero network/web frameworks linked (otool -L)
 [PASS] No forbidden C shell/process/socket symbols imported
@@ -147,8 +149,16 @@ See [`SECURITY.md`](SECURITY.md) for the complete security architecture and vuln
 ## Requirements
 
 - **macOS 14.0 (Sonoma)** or later
-- **Apple Silicon (`arm64`)** for pre-built releases (or build from source with Swift 6 / Xcode Command Line Tools)
+- **Apple Silicon** for v2.0.1 pre-built zips; releases built by CI from the next version on are **universal (Apple Silicon + Intel)**. You can also build from source with Swift 6 / Xcode Command Line Tools (`AIRTOUCH_UNIVERSAL=1 ./scripts/bundle.sh` for a universal build).
 - **Accessibility permission** (`System Settings → Privacy & Security → Accessibility`)
+
+---
+
+## Known Limitations
+
+- **Private Apple framework:** Raw touch data comes from Apple's private `MultitouchSupport.framework` (the same approach used by every third-party multitouch utility). Apple does not document it, so a future macOS update could break gesture input until AirTouch is updated. Window management uses only public Accessibility APIs.
+- **Supported:** macOS 14 Sonoma or later. If gestures stop working after a macOS update, please [open an issue](https://github.com/anilatasever/AirTouch/issues/new/choose) with your macOS version.
+- **Unsigned beta:** Until Developer ID notarization is funded, macOS Gatekeeper will warn on first launch (see below).
 
 ---
 
@@ -218,6 +228,7 @@ See [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`CHANGELOG.md`](CHANGELOG.md) for 
 
 If AirTouch saves you time every day:
 - **Star this repository** so more Mac users can discover an offline, open-source alternative.
+- **[Sponsor the project](https://github.com/sponsors/anilatasever)** to help fund notarization.
 - Share feedback, bug reports, or gesture ideas in [Issues](https://github.com/anilatasever/AirTouch/issues) or [Discussions](https://github.com/anilatasever/AirTouch/discussions).
 - Our first community milestone is funding **Apple Developer Notarization ($99/year)** so everyone can install AirTouch with zero Gatekeeper warnings and automatic updates.
 
@@ -227,4 +238,4 @@ If AirTouch saves you time every day:
 
 AirTouch is licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see [`LICENSE`](LICENSE) for details.
 
-You are free to use, study, share, and modify AirTouch under the terms of GPLv3. Proprietary / closed-source redistribution is not permitted. For commercial or dual-licensing inquiries, please contact the maintainer.
+You are free to use, study, share, and modify AirTouch under the terms of GPLv3. Proprietary / closed-source redistribution is not permitted.

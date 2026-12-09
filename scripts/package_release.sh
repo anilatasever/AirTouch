@@ -6,7 +6,11 @@ DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$ROOT_DIR/build/AirTouch.app"
 
 VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$ROOT_DIR/Support/Info.plist")"
-ARCH="$(uname -m)"
+if [[ "${AIRTOUCH_UNIVERSAL:-0}" == "1" ]]; then
+    ARCH="universal"
+else
+    ARCH="$(uname -m)"
+fi
 ARCHIVE_NAME="AirTouch-v${VERSION}-macOS-${ARCH}.zip"
 ARCHIVE_PATH="$DIST_DIR/$ARCHIVE_NAME"
 CHECKSUM_PATH="${ARCHIVE_PATH}.sha256"

@@ -17,12 +17,15 @@ if [[ ! -f "$BIN_PATH" ]]; then
     exit 1
 fi
 
-# 1. Mach-O PIE & ARM64 check
-HEADER="$(otool -hv "$BIN_PATH")"
-if echo "$HEADER" | grep -q "ARM64" && echo "$HEADER" | grep -q "PIE"; then
-    pass "Mach-O binary is thin ARM64 with PIE enabled"
+# 1. Mach-O PIE & ARM64 check (every architecture slice must be PIE; universal binaries allowed)
+HEADER_ROWS="$(otool -arch all -hv "$BIN_PATH" | grep -E "MH_MAGIC" || true)"
+ARCHS="$(lipo -archs "$BIN_PATH" 2>/dev/null || echo unknown)"
+if [[ -n "$HEADER_ROWS" ]] \
+    && echo "$HEADER_ROWS" | grep -q "ARM64" \
+    && ! echo "$HEADER_ROWS" | grep -vq "PIE"; then
+    pass "Mach-O binary ($ARCHS) contains ARM64 and every slice has PIE enabled"
 else
-    fail "Mach-O binary missing ARM64 or PIE flag"
+    fail "Mach-O binary ($ARCHS) missing ARM64 slice or PIE flag on a slice"
 fi
 
 # 2. LC_RPATH hygiene (space-safe; no @loader_path, @executable_path, or CLT build-machine paths)

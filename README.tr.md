@@ -5,15 +5,14 @@
 <h1 align="center">AirTouch</h1>
 
 <p align="center">
-  <strong>Yerli macOS Multitouch Hareket Motoru ve 34 Düzenli Pencere Yöneticisi</strong><br />
+  <strong>Yerel (native) macOS Multitouch Hareket Motoru ve 34 Yerleşimli Pencere Yöneticisi</strong><br />
   Swift 6, SwiftUI ve sıfır bellek ayırmalı (zero-allocation) C multitouch köprüsü ile geliştirildi.<br />
   <strong>%100 çevrimdışı · Sıfır telemetri · Abonelik yok · 2,2 MB · GPLv3</strong>
 </p>
 
 <p align="center">
   <a href="https://github.com/anilatasever/AirTouch/releases/latest"><img src="https://img.shields.io/github/v/release/anilatasever/AirTouch?label=s%C3%BCr%C3%BCm&color=4f8cff" alt="Son Sürüm" /></a>
-  <img src="https://img.shields.io/badge/testler-78%20ge%C3%A7ti%20(ASan%20%C2%B7%20TSan)-22c55e" alt="78 Test Geçti" />
-  <a href="SECURITY.md"><img src="https://img.shields.io/badge/g%C3%BCvenlik-22%2F22%20do%C4%9Fruland%C4%B1-22c55e" alt="22 Güvenlik Kontrolü" /></a>
+  <a href="https://github.com/anilatasever/AirTouch/actions/workflows/ci.yml"><img src="https://github.com/anilatasever/AirTouch/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI: testler (ASan · UBSan · TSan) + sertleştirme kontrolleri" /></a>
   <img src="https://img.shields.io/badge/macOS-14.0%2B-111520?logo=apple&logoColor=white" alt="macOS 14.0+" />
   <img src="https://img.shields.io/badge/Swift-6.0-F05138?logo=swift&logoColor=white" alt="Swift 6" />
   <img src="https://img.shields.io/badge/a%C4%9F%20eri%C5%9Fimi-0%20bayt%20(%C3%A7evrimd%C4%B1%C5%9F%C4%B1)-22c55e" alt="Sıfır Ağ" />
@@ -23,7 +22,7 @@
 <p align="center">
   <a href="https://anilatasever.github.io/AirTouch/"><strong>Web Sitesi</strong></a> ·
   <a href="https://github.com/anilatasever/AirTouch/releases/latest"><strong>v2.0.1 Beta İndir</strong></a> ·
-  <a href="SECURITY.md"><strong>Güvenlik Denetimi</strong></a> ·
+  <a href="SECURITY.md"><strong>Güvenlik Modeli</strong></a> ·
   <a href="README.md"><strong>English README</strong></a>
 </p>
 
@@ -35,7 +34,7 @@
 
 ## Neden AirTouch?
 
-Mac kullanıcıları genellikle hem trackpad hareketleri hem pencere yönetimi için iki ayrı kapalı kaynak uygulama satın almak zorunda kalıyor. **AirTouch**, ikisini tek bir **2,2 MB**’lık yerli Swift 6 uygulamasında ve tamamen denetlenebilir açık kaynak (GPLv3) koduyla birleştirir:
+Mac kullanıcıları genellikle trackpad hareketleri ve pencere yönetimi için iki ayrı uygulama kullanıyor. **AirTouch**, ikisini tek bir **2,2 MB**’lık, tamamen çevrimdışı ve açık kaynak (GPLv3) yerel Swift 6 uygulamasında birleştirir. (Sadece klavyeyle pencere yerleştirme istiyorsanız ücretsiz ve açık kaynak [Rectangle](https://github.com/rxhanson/Rectangle) da harika bir seçenek; AirTouch hareketler ile pencere yönetimini bir arada isteyenler için.)
 
 - **Trackpad Hareketleri (2–5 Parmak):** Dokunma (Tap), fiziksel tık, Tip-Tap (`1+1`, `2+1`, `3+1`), kaydırma, kıstırma/açma, döndürme, bas-tut ve 4 etkileşimli köşe bölgesi.
 - **Magic Mouse ve Standart Fare:** Orta dokunma/tık, çok parmak hareketleri, Tip-Tap, yan fare tuşları (`B3–B5`) ve değiştirici tıklamalar (`fn`, `⌃`, `⌥`, `⌘`).
@@ -58,7 +57,9 @@ Mac kullanıcıları genellikle hem trackpad hareketleri hem pencere yönetimi i
 
 ## Doğrulanabilir Güvenlik ve Gizlilik
 
-Erişilebilirlik (Accessibility) izni isteyen macOS uygulamalarında kör güven yerine kanıtlanabilir güvenlik sunar. Her sürüm **78 test (ASan + UBSan + TSan)** ve **22 otomatik ikili/kaynak güvenlik kontrolünden** (`./scripts/security_checks.sh`) geçer:
+Erişilebilirlik (Accessibility) izni isteyen macOS uygulamalarında kör güven yerine kanıtlanabilir güvenlik sunar. Her push’ta [GitHub Actions](https://github.com/anilatasever/AirTouch/actions/workflows/ci.yml) üzerinde **78 test (ASan + UBSan + TSan)** ve **22 otomatik ikili/kaynak sertleştirme kontrolü** (`./scripts/security_checks.sh`) çalışır; sürüm zip’leri etiketlenmiş kaynaktan CI tarafından derlenir.
+
+> Bunlar projenin kendi otomatik kontrolleridir — bağımsız bir güvenlik **denetimi değildir**. Bağımsız incelemelere açığız; bkz. [`SECURITY.md`](SECURITY.md).
 
 - **Sıfır ağ erişimi:** Derlenen uygulamada `CFNetwork`, `Network.framework`, `WebKit` veya ağ soketi yoktur (`otool -L` ve `nm -u` ile doğrulanır).
 - **Sıfır klavye dinleme (Keylogger yok):** Global `keyDown`/`keyUp`/`flagsChanged` event tap maskesi asla kaydedilmez.
@@ -66,6 +67,15 @@ Erişilebilirlik (Accessibility) izni isteyen macOS uygulamalarında kör güven
 - **Sertleştirilmiş Derleme:** Hardened Runtime, boş entitlements, Clang Static Analyzer (0 bulgu), TOCTOU korumalı `0600` ayar dosyası.
 
 Detaylar için [`SECURITY.md`](SECURITY.md) dosyasını inceleyin.
+
+---
+
+## Bilinen Sınırlamalar
+
+- **Özel Apple framework’ü:** Ham dokunma verisi Apple’ın belgelenmemiş `MultitouchSupport.framework`’ünden gelir (tüm üçüncü parti multitouch araçları bu yöntemi kullanır). Gelecekteki bir macOS güncellemesi hareket girdisini AirTouch güncellenene kadar bozabilir. Pencere yönetimi yalnızca herkese açık Accessibility API’lerini kullanır.
+- **Desteklenen sürümler:** macOS 14 Sonoma ve sonrası. Bir macOS güncellemesinden sonra hareketler çalışmazsa lütfen macOS sürümünüzle birlikte [issue açın](https://github.com/anilatasever/AirTouch/issues/new/choose).
+- **İmzasız beta:** Developer ID notarization desteklenene kadar ilk açılışta Gatekeeper uyarısı görünür (aşağıya bakın).
+- **Intel Mac:** v2.0.1 hazır paketi yalnızca Apple Silicon içindir; bir sonraki sürümden itibaren CI ile **universal (Apple Silicon + Intel)** paket yayınlanır. Şimdilik Intel’de `AIRTOUCH_UNIVERSAL=1 ./scripts/bundle.sh` ile kaynaktan derleyebilirsiniz.
 
 ---
 
@@ -94,6 +104,14 @@ cd AirTouch
 cp -R build/AirTouch.app /Applications/
 open /Applications/AirTouch.app
 ```
+
+---
+
+## Projeyi Destekleyin
+
+- Bu repoya **yıldız verin**, böylece daha fazla Mac kullanıcısı çevrimdışı ve açık kaynak bir alternatif bulabilir.
+- Notarization masrafına katkı için **[sponsor olun](https://github.com/sponsors/anilatasever)**.
+- Hata, öneri ve hareket fikirlerinizi [Issues](https://github.com/anilatasever/AirTouch/issues) veya [Discussions](https://github.com/anilatasever/AirTouch/discussions) üzerinden paylaşın.
 
 ---
 

@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key>
-    <string>tr</string>
+    <string>en</string>
     <key>CFBundleDisplayName</key>
     <string>AirTouch</string>
     <key>CFBundleExecutable</key>
@@ -16,8 +16,8 @@
     <string>6.0</string>
     <key>CFBundleLocalizations</key>
     <array>
-        <string>tr</string>
         <string>en</string>
+        <string>tr</string>
     </array>
     <key>CFBundleName</key>
     <string>AirTouch</string>

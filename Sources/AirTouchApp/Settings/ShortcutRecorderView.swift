@@ -6,6 +6,8 @@ import SwiftUI
 @MainActor
 private final class ShortcutRecorderModel: ObservableObject {
     @Published var isRecording = false
+    // `nonisolated(unsafe)` only so the nonisolated `deinit` can tear these down.
+    // They are otherwise read and written exclusively on the MainActor (start/stop).
     nonisolated(unsafe) private var monitor: Any?
     nonisolated(unsafe) private var resignObserver: NSObjectProtocol?
 
