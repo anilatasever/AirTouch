@@ -3,8 +3,10 @@ name: Release
 # Builds the release zip on GitHub's macOS runners so every published binary
 # is reproducible from a public, logged build instead of a developer machine.
 on:
-  push:
-    tags: ["v*"]
+  # Publishing a release in the GitHub UI (Releases -> Draft a new release -> new tag) builds and
+  # attaches the verified universal zip + SHA-256 to that release automatically.
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       tag:
@@ -14,6 +16,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.event.release.tag_name || github.event.inputs.tag }}
+  cancel-in-progress: false
+
 jobs:
   package:
     runs-on: macos-15
@@ -21,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: ${{ github.event.release.tag_name || github.event.inputs.tag }}
       - name: Run test suite
         run: ./scripts/test.sh
       - name: Package universal release (build + hardening checks + zip + sha256)
@@ -32,7 +38,7 @@ jobs:
       - name: Upload to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          TAG: ${{ github.event.release.tag_name || github.event.inputs.tag }}
         run: |
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --draft --title "AirTouch $TAG" --notes "See CHANGELOG.md for details."
