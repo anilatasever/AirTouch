@@ -11,7 +11,17 @@ All notable changes to **AirTouch** are documented in this file.
 - **Homebrew cask** template (`packaging/homebrew/airtouch.rb`) and GitHub Sponsors `FUNDING.yml`.
 - README **Known Limitations** section (private `MultitouchSupport.framework` dependency, unsigned beta).
 
+### Fixed
+- **No more silent settings loss:** if `config.json` cannot be decoded or validated (corruption, a newer/older schema, or a single invalid rule), the original file is now moved aside to `config.broken-<timestamp>-<id>.json` with its bytes untouched and the user is told where it is. If the file cannot be read *safely* (symlink, foreign owner, I/O error) AirTouch uses defaults in memory only and never writes to disk for that session. Previously defaults were loaded silently and the user's rules were overwritten on the next settings change.
+- Recovered/default profiles now use the user's language instead of always Turkish.
+- **Gesture input recovers automatically** after the multitouch bridge trips its ABI sanity guard (bounded: 3 attempts at 2 s / 5 s / 15 s, then it stays stopped so a genuine incompatibility never loops).
+- Closed a theoretical shutdown race in `CMultitouchBridge.c` (status / in-flight handshake now uses `seq_cst`).
+- *Type Text* no longer splits emoji or combining characters across synthetic key events.
+- *Launch App*, *Open URL* and *Type Text* are now rate-limited per action type, so one no longer silently blocks another.
+- `MultitouchSession.updateConfig` reports validation failures instead of silently dropping the change.
+
 ### Changed
+- Bundle identifier changed from `com.local.airtouch` to `io.github.anilatasever.airtouch` ahead of notarization. **macOS will ask for Accessibility permission again once** after updating; the old entry in *Privacy & Security → Accessibility* can be removed.
 - `security_checks.sh` check #1 now accepts universal binaries and requires PIE on every architecture slice.
 - Default localization / development region changed from Turkish to English, so users with other system languages get English instead of Turkish.
 - Reworded "security audit" to "automated hardening checks" and made the comparison table fairer (added Rectangle).

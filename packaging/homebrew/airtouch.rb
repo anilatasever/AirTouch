@@ -32,6 +32,7 @@ cask "airtouch" do
 
   zap trash: [
     "~/Library/Application Support/AirTouch",
+    "~/Library/Preferences/io.github.anilatasever.airtouch.plist",
     "~/Library/Preferences/com.local.airtouch.plist",
   ]
 

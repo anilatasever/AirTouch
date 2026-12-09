@@ -304,7 +304,8 @@ bool at_bridge_is_palm_sample(const ATTouchSample *sample, bool isMagicMouse) {
 }
 
 // Hot-path callback invoked on MultitouchSupport's HID thread.
-// Zero heap allocations, zero locks, zero logging; pointer never escapes.
+// Zero heap allocations and zero logging; the only lock is the short, uncontended seqlock writer
+// section that serializes snapshot updates between devices. The touch pointer never escapes.
 static int mt_contact_callback(
     MTDeviceRef device,
     const ATMTTouch *touches,
@@ -312,8 +313,11 @@ static int mt_contact_callback(
     double timestamp,
     int frameNumber
 ) {
-    atomic_fetch_add_explicit(&g_in_flight_callbacks, 1, memory_order_acq_rel);
-    if (atomic_load_explicit(&g_status, memory_order_acquire) != ATBridgeStatusRunning) {
+    // seq_cst pairs with stop_devices_locked(): either this callback observes the non-Running
+    // status and exits, or the shutdown drain observes this in-flight increment and waits for it.
+    // (release/acquire alone would allow both sides to miss each other: a StoreLoad reorder.)
+    atomic_fetch_add_explicit(&g_in_flight_callbacks, 1, memory_order_seq_cst);
+    if (atomic_load_explicit(&g_status, memory_order_seq_cst) != ATBridgeStatusRunning) {
         atomic_fetch_sub_explicit(&g_in_flight_callbacks, 1, memory_order_acq_rel);
         return 0;
     }
@@ -464,7 +468,8 @@ static int mt_contact_callback(
 
 static void stop_devices_locked(void) {
     // Transition status away from Running FIRST so new/concurrent callbacks exit immediately.
-    atomic_store_explicit(&g_status, ATBridgeStatusIdle, memory_order_release);
+    // seq_cst: see the matching comment in mt_contact_callback().
+    atomic_store_explicit(&g_status, ATBridgeStatusIdle, memory_order_seq_cst);
 
     int32_t currentCount = atomic_load_explicit(&g_slot_count, memory_order_acquire);
     if (currentCount > AT_MAX_DEVICES) {
@@ -484,7 +489,7 @@ static void stop_devices_locked(void) {
 
     // Unconditionally drain all in-flight HID callbacks before mutating g_slots or releasing devices
     int spin = 0;
-    while (atomic_load_explicit(&g_in_flight_callbacks, memory_order_acquire) > 0) {
+    while (atomic_load_explicit(&g_in_flight_callbacks, memory_order_seq_cst) > 0) {
         if (spin < 2000) {
             sched_yield();
             spin++;

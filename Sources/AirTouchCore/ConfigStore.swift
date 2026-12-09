@@ -21,6 +21,18 @@ public enum ConfigError: Error, Sendable, Equatable {
     case ioFailed(String)
 }
 
+/// Result of `ConfigStore.loadWithRecovery`. A config that cannot be used is NEVER silently overwritten.
+public enum ConfigLoadOutcome: Sendable, Equatable {
+    /// The config was loaded (or did not exist yet and defaults were used).
+    case loaded
+    /// The config could not be decoded or validated. The original file was moved aside to
+    /// `backupFileName` (same directory, untouched bytes) and defaults are used.
+    case recoveredFromBackup(backupFileName: String)
+    /// The config could not be read safely (unsafe file type/ownership or I/O error).
+    /// Defaults are used in memory only and nothing is written until the next launch.
+    case unreadable(reason: String)
+}
+
 public struct AirTouchConfig: Codable, Sendable, Equatable {
     public static let currentSchemaVersion = 1
     public static let maxFileBytes = 1_048_576 // 1 MB
@@ -647,10 +659,81 @@ public enum ConfigStore {
     /// trusting group/world-writable files, or trusting files/dirs owned by another UID.
     public static func load(from url: URL = defaultConfigURL) throws -> AirTouchConfig {
         guard let data = try readBoundedRegularFile(from: url, allowMissing: true, strictOwnership: true) else {
-            let preferEnglish = !(Locale.preferredLanguages.first?.lowercased().hasPrefix("tr") ?? true)
-            return .defaultConfig(preferEnglish: preferEnglish)
+            return localizedDefaultConfig()
         }
         return try decodeStrict(from: data)
+    }
+
+    /// Default profile with rule names in the user's preferred language (Turkish or English).
+    public static func localizedDefaultConfig() -> AirTouchConfig {
+        let preferEnglish = !(Locale.preferredLanguages.first?.lowercased().hasPrefix("tr") ?? true)
+        return .defaultConfig(preferEnglish: preferEnglish)
+    }
+
+    /// Loads the config without ever losing user data:
+    /// - decode / validation / schema / size failures: the original file is renamed to
+    ///   `config.broken-<timestamp>-<id>.json` (bytes untouched) before defaults are used;
+    /// - unsafe file type, foreign ownership, or I/O errors: nothing is touched on disk and the
+    ///   caller must not persist until the next launch (`.unreadable`).
+    public static func loadWithRecovery(from url: URL = defaultConfigURL) -> (config: AirTouchConfig, outcome: ConfigLoadOutcome) {
+        do {
+            return (try load(from: url), .loaded)
+        } catch let error as ConfigError {
+            switch error {
+            case .unsafeFileType, .ioFailed:
+                return (localizedDefaultConfig(), .unreadable(reason: "\(error)"))
+            default:
+                do {
+                    let backupName = try moveAsideBrokenConfig(at: url)
+                    return (localizedDefaultConfig(), .recoveredFromBackup(backupFileName: backupName))
+                } catch {
+                    return (localizedDefaultConfig(), .unreadable(reason: "\(error)"))
+                }
+            }
+        } catch {
+            return (localizedDefaultConfig(), .unreadable(reason: "\(error)"))
+        }
+    }
+
+    /// Renames an unusable config to a unique backup name inside the same directory using
+    /// descriptor-relative syscalls (no symlink following, owner-checked, never overwrites).
+    static func moveAsideBrokenConfig(at url: URL) throws -> String {
+        let (dirPath, fileName) = try validatedFileName(from: url)
+        let dirFD = open(dirPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard dirFD >= 0 else {
+            throw ConfigError.ioFailed("open failed on config dir (errno \(errno))")
+        }
+        defer { close(dirFD) }
+
+        var dirStat = stat()
+        guard fstat(dirFD, &dirStat) == 0,
+              (dirStat.st_mode & S_IFMT) == S_IFDIR,
+              dirStat.st_uid == geteuid() else {
+            throw ConfigError.unsafeFileType
+        }
+        var fileStat = stat()
+        guard fstatat(dirFD, fileName, &fileStat, AT_SYMLINK_NOFOLLOW) == 0 else {
+            throw ConfigError.ioFailed("fstatat failed on config (errno \(errno))")
+        }
+        guard (fileStat.st_mode & S_IFMT) == S_IFREG, fileStat.st_uid == geteuid() else {
+            throw ConfigError.unsafeFileType
+        }
+
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let stamp = formatter.string(from: Date())
+        let shortID = UUID().uuidString.prefix(8).lowercased()
+        let backupName = "config.broken-\(stamp)-\(shortID).json"
+
+        // renameatx_np(RENAME_EXCL) never replaces an existing file.
+        guard renameatx_np(dirFD, fileName, dirFD, backupName, UInt32(RENAME_EXCL)) == 0 else {
+            throw ConfigError.ioFailed("renameat failed while backing up config (errno \(errno))")
+        }
+        _ = fchmodat(dirFD, backupName, 0o600, AT_SYMLINK_NOFOLLOW)
+        _ = fsync(dirFD)
+        return backupName
     }
 
     /// Writes config atomically via descriptor-relative (`openat`/`renameat`) syscalls with strict 0600 permissions

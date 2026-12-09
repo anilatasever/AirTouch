@@ -434,3 +434,6 @@
 "preset.mediaDesk.subtitle" = "3F döndür ses, 3F bas-tut oynat/duraklat, köşe tık sessiz ve masaüstü";
 "preset.appliedHUD" = "%@ (+%d kural)";
 "preset.alreadyAppliedHUD" = "Ön ayar kuralları zaten aktif";
+
+"config.recoveredFromBackup" = "Ayar dosyanız okunamadığı için AirTouch varsayılan ayarlarla başlatıldı. Eski ayarlarınız SİLİNMEDİ: ~/Library/Application Support/AirTouch klasöründe \"%@\" adıyla yedeklendi.";
+"config.unreadable" = "Ayar dosyanız güvenli şekilde okunamadı (%@). AirTouch şimdilik varsayılan ayarlarla çalışıyor ve sorun giderilene kadar diskteki dosyayı değiştirmeyecek.";

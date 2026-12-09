@@ -142,12 +142,8 @@ public enum EventPoster {
               let source = CGEventSource(stateID: .privateState) else {
             return false
         }
-        let units = Array(safe.utf16)
-        let chunkSize = 16
-        var offset = 0
-        while offset < units.count {
-            let end = min(offset + chunkSize, units.count)
-            var slice = Array(units[offset..<end])
+        for chunk in typeTextChunks(safe) {
+            var slice = chunk
             guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
                   let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else {
                 return false
@@ -160,9 +156,28 @@ public enum EventPoster {
             up.setIntegerValueField(.eventSourceUserData, value: syntheticEventTag)
             down.post(tap: .cgSessionEventTap)
             up.post(tap: .cgSessionEventTap)
-            offset = end
         }
         return true
+    }
+
+    /// Splits text into UTF-16 chunks of at most `maxUnits` WITHOUT ever splitting a user-perceived
+    /// character (emoji, surrogate pairs, combining marks). A single character longer than
+    /// `maxUnits` (e.g. a long ZWJ emoji sequence) is sent as its own chunk.
+    public static func typeTextChunks(_ text: String, maxUnits: Int = 16) -> [[UInt16]] {
+        var chunks: [[UInt16]] = []
+        var current: [UInt16] = []
+        for character in text {
+            let units = Array(String(character).utf16)
+            if !current.isEmpty && current.count + units.count > maxUnits {
+                chunks.append(current)
+                current = []
+            }
+            current.append(contentsOf: units)
+        }
+        if !current.isEmpty {
+            chunks.append(current)
+        }
+        return chunks
     }
 
     /// Resolves the active keyboard layout's virtual keyCode for a given ASCII character

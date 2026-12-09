@@ -126,6 +126,72 @@ struct ConfigSecurityTests {
         #expect(loaded == config)
     }
 
+    @Test("Broken config is moved aside with original bytes, never overwritten")
+    func brokenConfigIsBackedUpNotLost() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AirTouchTest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let fileURL = tmpDir.appendingPathComponent("config.json")
+        // A config written by a hypothetical newer AirTouch (unknown schema + unknown key).
+        let original = Data(#"{"schemaVersion": 99, "futureFeature": true}"#.utf8)
+        try original.write(to: fileURL)
+        _ = chmod(fileURL.path, 0o600)
+
+        let (config, outcome) = ConfigStore.loadWithRecovery(from: fileURL)
+        #expect(config.rules.map(\.name) == ConfigStore.localizedDefaultConfig().rules.map(\.name))
+
+        guard case .recoveredFromBackup(let backupName) = outcome else {
+            Issue.record("Expected recoveredFromBackup, got \(outcome)")
+            return
+        }
+        #expect(backupName.hasPrefix("config.broken-"))
+        #expect(backupName.hasSuffix(".json"))
+        #expect(!FileManager.default.fileExists(atPath: fileURL.path))
+
+        let backupURL = tmpDir.appendingPathComponent(backupName)
+        #expect(try Data(contentsOf: backupURL) == original)
+
+        // Saving defaults afterwards must not touch the backup.
+        try ConfigStore.save(config, to: fileURL)
+        #expect(try Data(contentsOf: backupURL) == original)
+    }
+
+    @Test("Missing config loads defaults without creating backups")
+    func missingConfigLoadsCleanly() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AirTouchTest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let (config, outcome) = ConfigStore.loadWithRecovery(from: tmpDir.appendingPathComponent("config.json"))
+        #expect(outcome == .loaded)
+        #expect(config.rules.map(\.name) == ConfigStore.localizedDefaultConfig().rules.map(\.name))
+    }
+
+    @Test("Symlinked config is reported unreadable and left untouched")
+    func symlinkedConfigIsNotTouched() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AirTouchTest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let target = tmpDir.appendingPathComponent("elsewhere.json")
+        try Data("{}".utf8).write(to: target)
+        let link = tmpDir.appendingPathComponent("config.json")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+
+        let (_, outcome) = ConfigStore.loadWithRecovery(from: link)
+        guard case .unreadable = outcome else {
+            Issue.record("Expected unreadable, got \(outcome)")
+            return
+        }
+        let linkDest = try FileManager.default.destinationOfSymbolicLink(atPath: link.path)
+        #expect(linkDest == target.path)
+        let contents = try FileManager.default.contentsOfDirectory(atPath: tmpDir.path)
+        #expect(!contents.contains { $0.hasPrefix("config.broken-") })
+    }
+
     @Test("Rejects invalid trigger finger counts and preserves 2-finger rules with modifiers/overrides")
     func rejectsInvalidTriggerCountsAndSupportsTwoFingerRules() throws {
         let invalid = AirTouchConfig(rules: [

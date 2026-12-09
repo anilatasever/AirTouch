@@ -7,6 +7,23 @@ import Testing
 
 @Suite("AirTouchSystem Security & Concurrency Tests")
 struct SystemSecurityTests {
+    @Test("Type Text chunking never splits emoji or combining characters")
+    func typeTextChunksKeepGraphemesIntact() {
+        // 15 ASCII characters followed by a surrogate-pair emoji: a naive 16-unit split breaks the emoji.
+        let text = String(repeating: "a", count: 15) + "😀" + "çğış" + "👩‍👩‍👧‍👦" + "e\u{301}"
+        let chunks = EventPoster.typeTextChunks(text)
+        let rebuilt = chunks.map { String(decoding: $0, as: UTF16.self) }
+        #expect(rebuilt.joined() == text)
+        for chunk in rebuilt {
+            #expect(!chunk.unicodeScalars.contains("\u{FFFD}"))
+        }
+        // Every chunk stays within the limit unless it is a single oversized character.
+        for chunk in chunks where chunk.count > 16 {
+            #expect(String(decoding: chunk, as: UTF16.self).count == 1)
+        }
+        #expect(EventPoster.typeTextChunks("").isEmpty)
+    }
+
     @Test("SecurityContextGuard protects critical macOS security UI processes and self")
     func protectedSecurityAppsAndSelfGuard() {
         let protected = [
@@ -29,6 +46,7 @@ struct SystemSecurityTests {
         #expect(!SecurityContextGuard.canTerminateApplication(bundleID: "com.example.App", pid: myPID))
         #expect(!SecurityContextGuard.canManipulateApplication(bundleID: "com.example.App", pid: 0))
         #expect(!SecurityContextGuard.canTerminateApplication(bundleID: "com.local.airtouch", pid: 12345))
+        #expect(!SecurityContextGuard.canTerminateApplication(bundleID: "io.github.anilatasever.airtouch", pid: 12345))
         #expect(!SecurityContextGuard.canTerminateApplication(bundleID: "com.apple.dock", pid: 12345))
 
         // Normal third-party app with distinct PID is allowed
