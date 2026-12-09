@@ -67,8 +67,12 @@ public enum SecurityContextGuard {
     }
 
     /// Validates an external `.app` launch target resolved by LaunchServices against self-recursion,
-    /// protected security daemons, symlink redirection, and world-writable tampering.
+    /// protected security daemons, symlink redirection, world-writable temp roots, and bundle tampering.
     public static func isSafeLaunchTarget(bundleID: String, appURL: URL) -> Bool {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed == bundleID else {
+            return false
+        }
         let lowerID = bundleID.lowercased()
         if nonTerminableBundleIDs.contains(lowerID) {
             return false
@@ -77,6 +81,12 @@ public enum SecurityContextGuard {
             return false
         }
         guard appURL.isFileURL, appURL.pathExtension.lowercased() == "app" else {
+            return false
+        }
+        let standardizedPath = appURL.standardizedFileURL.path
+        // Reject launching apps from shared world-writable temporary directories
+        let forbiddenPrefixes = ["/tmp/", "/private/tmp/", "/var/tmp/", "/private/var/tmp/"]
+        if forbiddenPrefixes.contains(where: { standardizedPath.hasPrefix($0) }) {
             return false
         }
         var st = stat()

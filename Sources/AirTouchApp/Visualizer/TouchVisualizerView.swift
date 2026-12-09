@@ -29,7 +29,7 @@ struct TouchVisualizerView: View {
                 }
 
                 // Sleek tactile anodized Trackpad / Magic Mouse hardware surface
-                ZStack(alignment: .topLeading) {
+                ZStack(alignment: .top) {
                     RoundedRectangle(cornerRadius: 18)
                         .fill(
                             LinearGradient(
@@ -75,7 +75,8 @@ struct TouchVisualizerView: View {
                                 statusPill(L10n.tr("visualizer.typingGuard"), color: .purple)
                             }
                         }
-                        .padding(12)
+                        .padding(.top, 10)
+                        .padding(.horizontal, 12)
                     } else {
                         VStack(spacing: 8) {
                             Image(systemName: "hand.tap")

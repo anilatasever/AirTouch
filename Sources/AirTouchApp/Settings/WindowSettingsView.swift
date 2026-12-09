@@ -166,7 +166,7 @@ struct WindowSettingsView: View {
             Text(title)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 154), spacing: 8)], spacing: 8) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 172), spacing: 8)], spacing: 8) {
                 ForEach(actions, id: \.self) { action in
                     Button {
                         appState.testAction(.window(action))
@@ -177,6 +177,7 @@ struct WindowSettingsView: View {
                             Text(L10n.label(for: .window(action)))
                                 .font(.caption.weight(.medium))
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                             Spacer(minLength: 0)
                         }
                         .padding(.horizontal, 8)

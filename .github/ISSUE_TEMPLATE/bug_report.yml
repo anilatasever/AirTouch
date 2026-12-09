@@ -1,0 +1,47 @@
+name: Bug Report
+description: Report a gesture, window management, UI, or crash issue
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clearly describe the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS Version & Chip
+      placeholder: "e.g. macOS 15.4 on M2 MacBook Air"
+    validations:
+      required: true
+  - type: dropdown
+    id: device
+    attributes:
+      label: Input Device
+      options:
+        - Built-in Trackpad
+        - Magic Trackpad (External)
+        - Magic Mouse
+        - Standard / Third-party Mouse
+        - Keyboard Shortcut / Window Snap
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Configure gesture ...
+        2. Perform gesture in app ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: Accessibility permission is enabled for AirTouch in System Settings
+        - label: I checked System Trackpad Conflicts in AirTouch → Setup & Privacy

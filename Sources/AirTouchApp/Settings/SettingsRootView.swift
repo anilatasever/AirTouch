@@ -152,7 +152,7 @@ struct SettingsRootView: View {
                 HStack(spacing: 5) {
                     Text(L10n.tr("app.name"))
                         .font(.system(size: 14, weight: .bold))
-                    Text("2.0")
+                    Text((Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.1")
                         .font(.system(size: 10, weight: .semibold, design: .rounded))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 5)

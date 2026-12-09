@@ -1,0 +1,24 @@
+name: Feature Request
+description: Suggest a new gesture, action, window layout, or workflow preset
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Workflow Goal
+      description: What workflow are you trying to make faster on macOS?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the gesture, action, or setting you would like to see.
+    validations:
+      required: true
+  - type: checkboxes
+    id: offline
+    attributes:
+      label: Design Alignment
+      options:
+        - label: This feature respects AirTouch's 100% offline / zero-keylogging security model

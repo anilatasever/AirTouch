@@ -397,4 +397,51 @@ struct MultitouchParityAndBenchmarkTests {
         #expect(lookupHits == 50_000)
         #expect(lookupElapsed < 1.5, "50,000 O(1) lookups took \(lookupElapsed)s")
     }
+
+    @Test("All Workflow Presets are valid, macOS-conflict-free, safe, and merge idempotently")
+    func workflowPresetsValidationAndSafety() throws {
+        let strictMacOSPrefs = SystemTrackpadPreferences(
+            tapToClick: true,
+            twoFingerRightClick: true,
+            twoFingerDoubleTap: true,
+            threeFingerDrag: true,
+            threeFingerHorizSwipe: true,
+            threeFingerVertSwipe: true,
+            threeFingerTap: false,
+            fourFingerHorizSwipe: true,
+            fourFingerVertSwipe: true,
+            fourFingerPinch: true,
+            fiveFingerPinch: true,
+            twoFingerPinch: true,
+            magicMouseHorizSwipe: true,
+            magicMouseDoubleTap: true,
+            trackpadRotate: true
+        )
+
+        for preset in AirTouchPreset.allCases {
+            for english in [true, false] {
+                let rules = preset.rules(preferEnglish: english)
+                #expect(!rules.isEmpty)
+                for rule in rules {
+                    #expect(rule.isValid, "Invalid rule in preset \(preset): \(rule.name)")
+                    #expect(!rule.action.requiresImportConfirmation, "Preset \(preset) must only use built-in safe actions")
+                    let conflict = ConflictDetector.evaluate(
+                        trigger: rule.trigger,
+                        requiredModifiers: rule.requiredModifiers,
+                        preferences: strictMacOSPrefs
+                    )
+                    #expect(conflict.severity != .locked, "Preset \(preset) rule '\(rule.name)' locked under default macOS prefs")
+                }
+
+                let base = AirTouchConfig.defaultConfig(preferEnglish: english)
+                let first = try AirTouchPreset.apply(preset, into: base, preferEnglish: english)
+                let second = try AirTouchPreset.apply(preset, into: first.config, preferEnglish: english)
+                #expect(second.addedCount == 0, "Applying preset \(preset) twice must be idempotent")
+                #expect(second.config.rules.count == first.config.rules.count)
+                if preset == .windowTiling {
+                    #expect(first.config.dragToSnapEnabled)
+                }
+            }
+        }
+    }
 }

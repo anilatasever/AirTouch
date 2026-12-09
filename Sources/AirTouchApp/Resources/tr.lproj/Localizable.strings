@@ -281,7 +281,7 @@
 "visualizer.maxPalmMajor" = "Avuç İçi Elips Eşiği";
 "visualizer.edgeStrip" = "Yan Kenar Koruma Şeridi";
 
-"window.title" = "Pencere Yönetimi (Rectangle Pro Düzeyi)";
+"window.title" = "Pencere Yönetimi";
 "window.info" = "34 yerleşim düzeni, çoklu monitör AppKit ↔ Accessibility koordinat matematiği, sürükleyerek hizalama (Drag-to-Snap), tekrarlı geçiş ve pencere başına 20 adımlı geri alma.";
 "window.behavior" = "Yerleşim Davranışı";
 "window.gap" = "Pencere Boşluğu";
@@ -422,3 +422,15 @@
 "action.window.close" = "Pencereyi Kapat";
 "action.window.toggleFullScreen" = "Tam Ekran Aç/Kapat";
 "action.window.undo" = "Geri Al";
+
+"preset.menuTitle" = "İş Akışı Ön Ayarları";
+"preset.browserPower.title" = "Tarayıcı Uzmanı";
+"preset.browserPower.subtitle" = "Orta tık, TipTap sekme geçişi, kıstır/aç sekme, geri gezinme";
+"preset.windowTiling.title" = "Pencere Yönetimi Pro";
+"preset.windowTiling.subtitle" = "Option + 3F kaydırma, 4F geri al ve Drag-to-Snap";
+"preset.developer.title" = "Geliştirici ve Üretkenlik";
+"preset.developer.subtitle" = "TipTap sekmeler ve yarım ekran, 4F Spotlight, 5F Ekran Kilidi";
+"preset.mediaDesk.title" = "Medya ve Masaüstü";
+"preset.mediaDesk.subtitle" = "3F döndür ses, 3F bas-tut oynat/duraklat, köşe tık sessiz ve masaüstü";
+"preset.appliedHUD" = "%@ (+%d kural)";
+"preset.alreadyAppliedHUD" = "Ön ayar kuralları zaten aktif";

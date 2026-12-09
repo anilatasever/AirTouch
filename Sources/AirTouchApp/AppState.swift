@@ -150,6 +150,22 @@ final class AppState {
         saveConfig(fresh)
     }
 
+    func applyPreset(_ preset: AirTouchPreset) {
+        let preferEnglish = !(Locale.preferredLanguages.first?.lowercased().hasPrefix("tr") ?? true)
+        do {
+            let result = try AirTouchPreset.apply(preset, into: config, preferEnglish: preferEnglish)
+            saveConfig(result.config)
+            if config.hudFeedbackEnabled {
+                let title = result.addedCount > 0
+                    ? L10n.format("preset.appliedHUD", L10n.tr(preset.localizationTitleKey), result.addedCount)
+                    : L10n.tr("preset.alreadyAppliedHUD")
+                hud.show(symbolName: preset.symbolName, title: title)
+            }
+        } catch {
+            importAlertMessage = "\(error)"
+        }
+    }
+
     func setPauseMode(_ mode: PauseMode) {
         session.setPauseMode(mode)
         pauseMode = mode

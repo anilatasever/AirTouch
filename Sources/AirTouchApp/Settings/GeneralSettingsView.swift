@@ -191,22 +191,44 @@ struct GeneralSettingsView: View {
 
     private var profilesCard: some View {
         GroupBox {
-            HStack(spacing: 10) {
-                Button {
-                    appState.exportConfig()
-                } label: {
-                    Label(L10n.tr("general.export"), systemImage: "square.and.arrow.up")
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    Menu {
+                        ForEach(AirTouchPreset.allCases) { preset in
+                            Button {
+                                appState.applyPreset(preset)
+                            } label: {
+                                Label(L10n.tr(preset.localizationTitleKey), systemImage: preset.symbolName)
+                            }
+                        }
+                    } label: {
+                        Label(L10n.tr("preset.menuTitle"), systemImage: "sparkles")
+                    }
+                    .fixedSize()
+
+                    Spacer()
+
+                    Button {
+                        appState.reloadAll()
+                    } label: {
+                        Label(L10n.tr("menu.reloadDevices"), systemImage: "arrow.clockwise")
+                    }
                 }
-                Button {
-                    appState.beginImportConfig()
-                } label: {
-                    Label(L10n.tr("general.import"), systemImage: "square.and.arrow.down")
-                }
-                Spacer()
-                Button {
-                    appState.reloadAll()
-                } label: {
-                    Label(L10n.tr("menu.reloadDevices"), systemImage: "arrow.clockwise")
+
+                Divider()
+
+                HStack(spacing: 10) {
+                    Button {
+                        appState.exportConfig()
+                    } label: {
+                        Label(L10n.tr("general.export"), systemImage: "square.and.arrow.up")
+                    }
+                    Button {
+                        appState.beginImportConfig()
+                    } label: {
+                        Label(L10n.tr("general.import"), systemImage: "square.and.arrow.down")
+                    }
+                    Spacer()
                 }
             }
             .padding(8)

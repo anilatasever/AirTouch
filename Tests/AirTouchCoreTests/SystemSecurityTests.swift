@@ -66,6 +66,16 @@ struct SystemSecurityTests {
         let notAnApp = tmpDir.appendingPathComponent("PlainDir", isDirectory: true)
         try FileManager.default.createDirectory(at: notAnApp, withIntermediateDirectories: true)
         #expect(!SecurityContextGuard.isSafeLaunchTarget(bundleID: "com.example.Plain", appURL: notAnApp))
+
+        // Shared world-writable /tmp .app path must be rejected even if the bundle itself is 0755
+        let sharedTmpApp = URL(fileURLWithPath: "/tmp/AirTouchSharedTmp-\(UUID().uuidString).app", isDirectory: true)
+        try FileManager.default.createDirectory(at: sharedTmpApp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: sharedTmpApp) }
+        #expect(chmod(sharedTmpApp.path, 0o755) == 0)
+        #expect(!SecurityContextGuard.isSafeLaunchTarget(bundleID: "com.example.TmpApp", appURL: sharedTmpApp))
+
+        // Bundle ID with leading/trailing whitespace must be rejected
+        #expect(!SecurityContextGuard.isSafeLaunchTarget(bundleID: " com.example.Clean ", appURL: goodApp))
     }
 
     @Test("SecurityContextGuard.isTrustedSystemBinary verifies /usr/bin/shortcuts and rejects user/symlink binaries")

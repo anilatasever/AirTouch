@@ -187,6 +187,16 @@ struct GestureListView: View {
                 Spacer()
 
                 Menu {
+                    Menu(L10n.tr("preset.menuTitle")) {
+                        ForEach(AirTouchPreset.allCases) { preset in
+                            Button {
+                                appState.applyPreset(preset)
+                            } label: {
+                                Label(L10n.tr(preset.localizationTitleKey), systemImage: preset.symbolName)
+                            }
+                        }
+                    }
+                    Divider()
                     Button(L10n.tr("menu.reloadDevices")) {
                         appState.reloadAll()
                     }

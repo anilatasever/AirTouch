@@ -281,7 +281,7 @@
 "visualizer.maxPalmMajor" = "Max Palm Ellipse Axis";
 "visualizer.edgeStrip" = "Side Edge Palm Strip";
 
-"window.title" = "Window Management (Rectangle Pro Parity)";
+"window.title" = "Window Management";
 "window.info" = "34 snap layouts, multi-monitor AppKit ↔ Accessibility coordinate math, Drag-to-Snap glass preview, repeat cycling, and a 20-step per-window undo stack.";
 "window.behavior" = "Snapping Behavior";
 "window.gap" = "Window Gap";
@@ -422,3 +422,15 @@
 "action.window.close" = "Close Window";
 "action.window.toggleFullScreen" = "Toggle Full Screen";
 "action.window.undo" = "Undo";
+
+"preset.menuTitle" = "Workflow Presets";
+"preset.browserPower.title" = "Browser Power User";
+"preset.browserPower.subtitle" = "Middle click, TipTap tab switch, pinch close/reopen, back navigation";
+"preset.windowTiling.title" = "Window Tiling Pro";
+"preset.windowTiling.subtitle" = "Option + 3F swipes for halves/maximize/center, 4F undo, Drag-to-Snap";
+"preset.developer.title" = "Developer & Productivity";
+"preset.developer.subtitle" = "TipTap tabs & split halves, 4F click Spotlight, 5F tap Lock Screen";
+"preset.mediaDesk.title" = "Media & Desk Controls";
+"preset.mediaDesk.subtitle" = "3F rotate volume, 3F hold Play/Pause, corner clicks for Mute & Desktop";
+"preset.appliedHUD" = "%@ (+%d rules)";
+"preset.alreadyAppliedHUD" = "Preset rules already active";
