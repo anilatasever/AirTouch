@@ -23,7 +23,7 @@ jobs:
       matrix:
         mode: [default, asan, tsan]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Swift version
         run: swift --version
       - name: Run test suite (${{ matrix.mode }})
@@ -34,7 +34,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Build hardened universal release bundle (ad-hoc signed)
         env:
           AIRTOUCH_SIGN_IDENTITY: "-"
