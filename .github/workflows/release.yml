@@ -39,7 +39,7 @@ jobs:
           AIRTOUCH_UNIVERSAL: "1"
         run: ./scripts/package_release.sh
       - name: Attest build provenance (verifiable with `gh attestation verify`)
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: dist/*.zip
       - name: Upload to GitHub Release
