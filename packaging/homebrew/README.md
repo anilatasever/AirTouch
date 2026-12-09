@@ -15,5 +15,4 @@ brew install --cask anilatasever/tap/airtouch
 
 ## On each release
 
-Update `version` and `sha256` (the value inside the release's `.sha256` asset),
-and switch the `url` to the `-universal.zip` once CI publishes universal builds.
+Update `version` and `sha256` (the value inside the release's `.sha256` asset).
