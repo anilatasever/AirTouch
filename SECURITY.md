@@ -2,7 +2,7 @@
 
 ## Security Architecture & Guarantees
 
-AirTouch requests macOS **Accessibility** permission so it can manage windows (`AXUIElement`) and trigger user-configured clicks and shortcuts. Because Accessibility is a high-privilege permission, AirTouch is engineered and continuously audited under a strict minimal-attack-surface model:
+AirTouch requests macOS **Accessibility** permission so it can manage windows (`AXUIElement`) and trigger user-configured clicks and shortcuts. Because Accessibility is a high-privilege permission, AirTouch is engineered under a strict minimal-attack-surface model, enforced by automated checks that run in CI on every push (these are self-maintained checks, not a third-party audit):
 
 - **100% Offline / Zero Network Access:** Zero network, web, or scripting frameworks (`CFNetwork`, `Network.framework`, `WebKit`, `JavaScriptCore`) are linked into the release binary. Verified via `otool -L` and `nm -u` in [`scripts/security_checks.sh`](scripts/security_checks.sh).
 - **Zero Global Keyboard Tapping:** AirTouch never registers `CGEventType.keyDown`, `keyUp`, or `flagsChanged` global event taps. It cannot intercept or log your keystrokes.

@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "AirTouch",
-    defaultLocalization: "tr",
+    defaultLocalization: "en",
     platforms: [
         .macOS(.v14)
     ],

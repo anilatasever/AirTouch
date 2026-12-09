@@ -5,12 +5,16 @@ import os
 
 /// Monitors macOS sleep/wake cycles and AppleMultitouchDevice IORegistry attach/detach events
 /// WITHOUT opening HID devices (requires ZERO Input Monitoring permission).
+///
+/// Concurrency safety (`@unchecked Sendable`): all mutable state lives in `state`, which is only
+/// read or written while holding `lock`; IOKit callbacks are delivered on the private serial `queue`.
 public final class DeviceMonitor: @unchecked Sendable {
     public typealias ReloadHandler = @Sendable () -> Void
     public typealias SleepHandler = @Sendable () -> Void
 
     /// Retained heap box passed to IOKit's C callback so a racing callback can never dereference
     /// a freed `DeviceMonitor` (eliminates use-after-free across `stop()` / `deinit`).
+    /// `@unchecked Sendable`: the only mutable field (`monitor`) is guarded by `lock`.
     private final class IOKitCallbackBox: @unchecked Sendable {
         private let lock = NSLock()
         private weak var monitor: DeviceMonitor?
@@ -37,6 +41,8 @@ public final class DeviceMonitor: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.local.airtouch.devicemonitor", qos: .utility)
     private let queueSpecificKey = DispatchSpecificKey<UInt8>()
 
+    /// `@unchecked Sendable` because it holds non-Sendable IOKit/NSObject handles;
+    /// it is only ever accessed while holding `DeviceMonitor.lock`.
     private struct State: @unchecked Sendable {
         var wakeObserver: NSObjectProtocol?
         var sleepObserver: NSObjectProtocol?

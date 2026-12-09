@@ -1,0 +1,4 @@
+# Shows the "Sponsor" button on the repository page.
+# Requires an approved GitHub Sponsors profile: https://github.com/sponsors/accounts
+# Alternatively replace with e.g. `ko_fi: <username>` or `buy_me_a_coffee: <username>`.
+github: [anilatasever]

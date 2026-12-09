@@ -88,6 +88,14 @@ public enum PauseMode: Sendable, Equatable {
 /// Coordinates CMultitouchBridge, PalmFilter, GestureEngine, ClickTap, FrontmostApp,
 /// DeviceMonitor, Drag-to-Snap, GlobalHotkeyManager, and ActionExecutor with strict QoS separation,
 /// O(1) indexed rule resolution, zero hot-path allocations, and zero idle polling.
+///
+/// Concurrency safety (`@unchecked Sendable`):
+/// - Engine state (`palmFilter`, `gestureEngine`, `ruleMatcher`, `currentConfig`, …) is only
+///   mutated on the serial `engineQueue`.
+/// - UI/OS coordinators are `@MainActor`-isolated and checked by the compiler.
+/// - Lifecycle references (`deviceMonitor`, `clickTap`) are guarded by `lifecycleLock`;
+///   the action executor lives in an `OSAllocatedUnfairLock`.
+/// Any new stored property must follow one of these rules (verified under TSan in CI).
 public final class MultitouchSession: @unchecked Sendable {
     public typealias VisualizerCallback = @MainActor @Sendable (VisualizerSnapshot) -> Void
     public typealias TriggerCallback = @MainActor @Sendable (TriggerEventSummary) -> Void

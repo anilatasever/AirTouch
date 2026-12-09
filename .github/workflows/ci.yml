@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests (${{ matrix.mode }})
+    runs-on: macos-15
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [default, asan, tsan]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Swift version
+        run: swift --version
+      - name: Run test suite (${{ matrix.mode }})
+        run: ./scripts/test.sh ${{ matrix.mode }}
+
+  security:
+    name: Release bundle + hardening checks
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build hardened universal release bundle (ad-hoc signed)
+        env:
+          AIRTOUCH_SIGN_IDENTITY: "-"
+          AIRTOUCH_UNIVERSAL: "1"
+        run: ./scripts/bundle.sh
+      - name: Run binary & source hardening checks
+        run: ./scripts/security_checks.sh
+      - name: Show binary architectures
+        run: lipo -archs build/AirTouch.app/Contents/MacOS/AirTouch

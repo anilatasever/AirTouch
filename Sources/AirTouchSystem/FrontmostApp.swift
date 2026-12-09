@@ -17,6 +17,9 @@ public struct FrontmostAppSnapshot: Sendable, Equatable {
 
 /// Event-driven frontmost application & Space tracker (zero polling).
 /// Also remembers the most recent non-AirTouch external app for Window Quick-Test & 1-click Exclude.
+///
+/// Concurrency safety (`@unchecked Sendable`): every mutable property is read and written only
+/// while holding `lock`; full-screen probing runs on the private serial `probeQueue`.
 public final class FrontmostAppMonitor: @unchecked Sendable {
     private let lock = NSLock()
     private let probeQueue = DispatchQueue(label: "com.local.airtouch.fullscreenprobe", qos: .utility)

@@ -15,9 +15,15 @@ SANDBOX_ARGS=()
 if [[ "${AIRTOUCH_DISABLE_SANDBOX:-0}" == "1" ]]; then
     SANDBOX_ARGS+=(--disable-sandbox)
 fi
-swift build -c release ${SANDBOX_ARGS[@]+"${SANDBOX_ARGS[@]}"} -Xswiftc -warnings-as-errors
+# AIRTOUCH_UNIVERSAL=1 builds a universal (arm64 + x86_64) binary so Intel Macs are supported.
+ARCH_ARGS=()
+if [[ "${AIRTOUCH_UNIVERSAL:-0}" == "1" ]]; then
+    ARCH_ARGS+=(--arch arm64 --arch x86_64)
+    echo "      Universal build: arm64 + x86_64"
+fi
+swift build -c release ${SANDBOX_ARGS[@]+"${SANDBOX_ARGS[@]}"} ${ARCH_ARGS[@]+"${ARCH_ARGS[@]}"} -Xswiftc -warnings-as-errors
 
-BIN_DIR="$(swift build -c release ${SANDBOX_ARGS[@]+"${SANDBOX_ARGS[@]}"} --show-bin-path)"
+BIN_DIR="$(swift build -c release ${SANDBOX_ARGS[@]+"${SANDBOX_ARGS[@]}"} ${ARCH_ARGS[@]+"${ARCH_ARGS[@]}"} --show-bin-path)"
 BIN_PATH="$BIN_DIR/$APP_NAME"
 if [[ ! -f "$BIN_PATH" ]]; then
     echo "ERROR: Compiled binary not found at $BIN_PATH" >&2
