@@ -17,7 +17,15 @@ public enum SecurityContextGuard {
         "com.apple.screensaver.engine",
         "com.apple.authorizationhost",
         "com.apple.ctkahp",
-        "com.apple.usernotificationcenter"
+        "com.apple.usernotificationcenter",
+        // Credential stores & security settings: never inject input into or manipulate these
+        "com.apple.keychainaccess",
+        "com.apple.passwords",
+        "com.apple.systempreferences",
+        "com.1password.1password",
+        "com.agilebits.onepassword7",
+        "com.bitwarden.desktop",
+        "org.keepassxc.keepassxc"
     ]
 
     /// Critical system processes (and AirTouch itself) that must never be terminated by `.quitFrontApp`.

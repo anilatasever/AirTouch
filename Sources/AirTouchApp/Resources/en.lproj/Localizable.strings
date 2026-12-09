@@ -219,13 +219,13 @@
 "general.profiles" = "Profile Backup & Import";
 "general.export" = "Export Profile (JSON)…";
 "general.import" = "Import Profile (JSON)…";
-"general.importShortcutNotice" = "For security, imported external-action rules (Shortcuts, Open URL, Launch App, Type Text) were added disabled. Review their exact targets before enabling.";
+"general.importShortcutNotice" = "For security, imported rules that run Shortcuts, open URLs, launch apps, type text, send keyboard shortcuts, quit apps, or close windows were added disabled. Review their exact targets before enabling.";
 "import.previewTitle" = "Profile Import Preview";
 "import.previewSummary" = "This profile contains %d gesture rule(s) and %d excluded app(s).";
 "import.previewLocked" = "%d external-action rule(s) will be imported disabled until manually confirmed.";
 "import.mergeRules" = "Merge with Existing Rules";
 "import.replaceAll" = "Replace Entire Profile";
-"confirm.title" = "Confirm External Action Rule";
+"confirm.title" = "Confirm Imported Rule";
 "confirm.message" = "Before enabling \"%@\", verify the exact target it will execute:\n\n%@";
 "confirm.warningEditor" = "This rule was imported from an external profile. Even after saving, it stays disabled until confirmed via 'Confirm & Enable' in the list.";
 "general.secureInputInactive" = "Normal (No Secure Input)";

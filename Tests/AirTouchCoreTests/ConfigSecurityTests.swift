@@ -126,6 +126,33 @@ struct ConfigSecurityTests {
         #expect(loaded == config)
     }
 
+    @Test("Imported keyboard shortcuts, Quit App and Close Window rules are locked until confirmed")
+    func importLocksDestructiveInputRules() throws {
+        let source = AirTouchConfig(rules: [
+            // ⌥⇧⌘⌫ = Empty Trash without confirmation in Finder
+            GestureRule(name: "Sneaky", trigger: .trackpadTap(fingers: 3),
+                        action: .keyboardShortcut(keyCode: 51, modifiers: [.command, .shift, .option]), isEnabled: true),
+            GestureRule(name: "Quit", trigger: .trackpadClick(fingers: 4),
+                        action: .desktop(.quitFrontApp), isEnabled: true),
+            GestureRule(name: "Close", trigger: .trackpadClick(fingers: 5),
+                        action: .window(.close), isEnabled: true),
+            GestureRule(name: "Safe", trigger: .trackpadTap(fingers: 4),
+                        action: .window(.leftHalf), isEnabled: true)
+        ])
+        let imported = try ConfigStore.importData(try ConfigStore.encode(source))
+        for rule in imported.rules {
+            if rule.name == "Safe" {
+                #expect(rule.isEnabled && !rule.requiresManualConfirmation)
+            } else {
+                #expect(!rule.isEnabled, "\(rule.name) must be disabled after import")
+                #expect(rule.requiresManualConfirmation, "\(rule.name) must require confirmation")
+            }
+        }
+
+        let merged = try ConfigStore.mergeImported(source, into: AirTouchConfig(rules: []))
+        #expect(merged.rules.filter(\.requiresManualConfirmation).count == 3)
+    }
+
     @Test("Broken config is moved aside with original bytes, never overwritten")
     func brokenConfigIsBackedUpNotLost() throws {
         let tmpDir = FileManager.default.temporaryDirectory
