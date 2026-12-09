@@ -2,7 +2,7 @@
 
 All notable changes to **AirTouch** are documented in this file.
 
-## [Unreleased]
+## [2.0.2] — 2026-12-09
 
 ### Added
 - **GitHub Actions CI** (`.github/workflows/ci.yml`): test matrix (default, ASan + UBSan, TSan) plus a hardened universal release build and `security_checks.sh` on every push and pull request; README badges now reflect real CI status.

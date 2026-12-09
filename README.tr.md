@@ -21,7 +21,7 @@
 
 <p align="center">
   <a href="https://anilatasever.github.io/AirTouch/"><strong>Web Sitesi</strong></a> ·
-  <a href="https://github.com/anilatasever/AirTouch/releases/latest"><strong>v2.0.1 Beta İndir</strong></a> ·
+  <a href="https://github.com/anilatasever/AirTouch/releases/latest"><strong>v2.0.2 Beta İndir</strong></a> ·
   <a href="SECURITY.md"><strong>Güvenlik Modeli</strong></a> ·
   <a href="README.md"><strong>English README</strong></a>
 </p>
@@ -77,15 +77,15 @@ Detaylar için [`SECURITY.md`](SECURITY.md) dosyasını inceleyin.
 - **İmzasız beta:** Developer ID notarization desteklenene kadar ilk açılışta Gatekeeper uyarısı görünür (aşağıya bakın).
 - **Güncelleme kontrolü yok:** AirTouch asla internete bağlanmaz, bu yüzden yeni sürümleri kendisi bildiremez. Güncel kalmak için repodaki *Releases* bildirimlerini açın (GitHub → Watch → Custom → Releases) veya Homebrew kullanın.
 - **v2.0.1 veya öncesinden yükseltenler:** Uygulama kimliği (bundle ID) değiştiği için macOS Erişilebilirlik iznini bir kez daha ister. Ayarlarınız korunur.
-- **Intel Mac:** v2.0.1 hazır paketi yalnızca Apple Silicon içindir; bir sonraki sürümden itibaren CI ile **universal (Apple Silicon + Intel)** paket yayınlanır. Şimdilik Intel’de `AIRTOUCH_UNIVERSAL=1 ./scripts/bundle.sh` ile kaynaktan derleyebilirsiniz.
+- **Intel Mac:** v2.0.2 ve sonrasındaki hazır paketler **universal**’dır (Apple Silicon + Intel) ve etiketlenmiş kaynaktan GitHub Actions tarafından derlenip doğrulanır.
 
 ---
 
 ## Kurulum
 
-### Seçenek 1: Hazır Beta Sürümünü İndir (Apple Silicon · macOS 14+)
+### Seçenek 1: Hazır Beta Sürümünü İndir (Apple Silicon + Intel · macOS 14+)
 
-1. [**GitHub Releases**](https://github.com/anilatasever/AirTouch/releases/latest) sayfasından `AirTouch-v2.0.1-macOS-arm64.zip` dosyasını indirin.
+1. [**GitHub Releases**](https://github.com/anilatasever/AirTouch/releases/latest) sayfasından `AirTouch-v2.0.2-macOS-universal.zip` dosyasını indirin.
 2. Zip’ten çıkarıp `AirTouch.app` uygulamasını `/Applications` klasörüne taşıyın.
 3. **İlk Açılış (İmzasız Açık Kaynak Beta Notu):**
    Apple Developer Notarization ($99/yıl) desteği sağlanana kadar uygulama ad-hoc imzalıdır. İlk açılış için şu iki yoldan birini kullanın:
