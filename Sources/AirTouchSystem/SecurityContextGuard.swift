@@ -25,7 +25,8 @@ public enum SecurityContextGuard {
         "com.apple.dock",
         "com.apple.windowserver",
         "com.apple.systemuiserver",
-        "com.local.airtouch"
+        "io.github.anilatasever.airtouch",
+        "com.local.airtouch" // pre-2.0.2 bundle identifier
     ])
 
     /// Returns true while macOS Secure Event Input is enabled (password fields, sudo, Keychain, Touch ID prompts).

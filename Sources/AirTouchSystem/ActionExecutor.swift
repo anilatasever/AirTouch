@@ -20,8 +20,16 @@ public final class ActionExecutor {
         var lastLaunchUptimeNs: UInt64 = 0
     }
 
+    /// Each external action kind is rate-limited independently, so e.g. "Open URL" right after
+    /// "Launch App" is not silently dropped, while rapid repeats of the same kind still are.
+    private enum ExternalActionKind: Int, Sendable {
+        case launchApp = 0
+        case openURL = 1
+        case typeText = 2
+    }
+
     private struct ExternalLaunchLimiter: Sendable {
-        var lastLaunchUptimeNs: UInt64 = 0
+        var lastLaunchUptimeNs: [UInt64] = [0, 0, 0]
     }
 
     private let shortcutLimiter = OSAllocatedUnfairLock(initialState: ShortcutLimiter())
@@ -70,7 +78,7 @@ public final class ActionExecutor {
             )
 
         case .launchApp(let bundleID):
-            guard allowExternalLaunch() else { return false }
+            guard allowExternalLaunch(.launchApp) else { return false }
             guard let safeID = Action.validatedBundleID(bundleID),
                   let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: safeID),
                   SecurityContextGuard.isSafeLaunchTarget(bundleID: safeID, appURL: appURL) else {
@@ -83,7 +91,7 @@ public final class ActionExecutor {
             return true
 
         case .openURL(let rawURL):
-            guard allowExternalLaunch() else { return false }
+            guard allowExternalLaunch(.openURL) else { return false }
             guard let safeURL = Action.validatedURL(from: rawURL) else {
                 return false
             }
@@ -96,20 +104,21 @@ public final class ActionExecutor {
             return runValidatedShortcut(named: safeName)
 
         case .typeText(let rawText):
-            guard allowExternalLaunch() else { return false }
+            guard allowExternalLaunch(.typeText) else { return false }
             return EventPoster.postTypeText(rawText)
         }
     }
 
-    private func allowExternalLaunch() -> Bool {
+    private func allowExternalLaunch(_ kind: ExternalActionKind) -> Bool {
         let nowNs = DispatchTime.now().uptimeNanoseconds
         return externalLaunchLimiter.withLock { st in
-            if st.lastLaunchUptimeNs > 0 &&
-                nowNs >= st.lastLaunchUptimeNs &&
-                (nowNs - st.lastLaunchUptimeNs) < Self.minExternalLaunchIntervalNs {
+            let last = st.lastLaunchUptimeNs[kind.rawValue]
+            if last > 0 &&
+                nowNs >= last &&
+                (nowNs - last) < Self.minExternalLaunchIntervalNs {
                 return false
             }
-            st.lastLaunchUptimeNs = nowNs
+            st.lastLaunchUptimeNs[kind.rawValue] = nowNs
             return true
         }
     }

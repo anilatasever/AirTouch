@@ -364,6 +364,16 @@ final class AppState {
         accessibilityGranted = PermissionManager.isAccessibilityGranted()
         secureInputActive = SecurityContextGuard.isSecureInputActive()
         updateAccessibilityWatcher()
+        if let loadOutcome = session.consumeConfigLoadOutcome() {
+            switch loadOutcome {
+            case .loaded:
+                break
+            case .recoveredFromBackup(let backupFileName):
+                importAlertMessage = L10n.format("config.recoveredFromBackup", backupFileName)
+            case .unreadable(let reason):
+                importAlertMessage = L10n.format("config.unreadable", reason)
+            }
+        }
         if let saveErr = session.consumeConfigSaveError(), importAlertMessage == nil {
             importAlertMessage = saveErr
         }

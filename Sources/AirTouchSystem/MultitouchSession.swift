@@ -87,7 +87,7 @@ public enum PauseMode: Sendable, Equatable {
 
 /// Coordinates CMultitouchBridge, PalmFilter, GestureEngine, ClickTap, FrontmostApp,
 /// DeviceMonitor, Drag-to-Snap, GlobalHotkeyManager, and ActionExecutor with strict QoS separation,
-/// O(1) indexed rule resolution, zero hot-path allocations, and zero idle polling.
+/// O(1) indexed rule resolution, allocation-free gesture recognition, and zero idle polling.
 ///
 /// Concurrency safety (`@unchecked Sendable`):
 /// - Engine state (`palmFilter`, `gestureEngine`, `ruleMatcher`, `currentConfig`, …) is only
@@ -178,16 +178,31 @@ public final class MultitouchSession: @unchecked Sendable {
         var lastTrigger: TriggerEventSummary?
         var lastDiagnostic: GestureDiagnosticEvent?
         var lastConfigSaveError: String?
+        var pendingConfigLoadOutcome: ConfigLoadOutcome?
+        /// False when the on-disk config could not be read safely: never overwrite it this session.
+        var persistenceEnabled: Bool = true
         var secureInputActive: Bool = false
         var activeHotkeyCount: Int = 0
     }
 
     private let shared = OSAllocatedUnfairLock(initialState: SharedState())
+
+    /// Bounded auto-recovery after the C bridge trips its ABI sanity guard.
+    /// A real ABI mismatch (e.g. a macOS update changed MultitouchSupport) keeps tripping, so recovery
+    /// gives up after `bridgeRecoveryDelays.count` attempts instead of looping forever.
+    private struct BridgeRecoveryState: Sendable {
+        var attempts: Int = 0
+        var lastAttemptAt: CFAbsoluteTime = 0
+        var scheduled: Bool = false
+    }
+    private let bridgeRecovery = OSAllocatedUnfairLock(initialState: BridgeRecoveryState())
+    private static let bridgeRecoveryDelays: [TimeInterval] = [2, 5, 15]
+    private static let bridgeRecoveryResetInterval: CFAbsoluteTime = 300
     private let pauseWorkLock = NSLock()
     private var pauseWorkItem: DispatchWorkItem?
 
     public init() {
-        let loaded = (try? ConfigStore.load()) ?? .defaultConfig()
+        let (loaded, loadOutcome) = ConfigStore.loadWithRecovery()
         let initialMatcher = RuleMatcher(
             rules: loaded.rules,
             excludedAppBundleIDs: Set(loaded.excludedAppBundleIDs),
@@ -209,6 +224,12 @@ public final class MultitouchSession: @unchecked Sendable {
             st.cachedRuleMatcher = initialMatcher
             st.systemPrefs = self.systemPreferences
             st.secureInputActive = SecurityContextGuard.isSecureInputActive()
+            if loadOutcome != .loaded {
+                st.pendingConfigLoadOutcome = loadOutcome
+            }
+            if case .unreadable = loadOutcome {
+                st.persistenceEnabled = false
+            }
         }
         Self.syncBridgePalmFilter(loaded.palmRejection)
     }
@@ -480,11 +501,16 @@ public final class MultitouchSession: @unchecked Sendable {
         frontmostMonitor.lastExternalApp()
     }
 
-    public func updateConfig(_ newConfig: AirTouchConfig, persist: Bool = true) {
+    /// Applies a new config. Returns false (and records a user-visible error) if it fails validation,
+    /// in which case nothing is applied or written.
+    @discardableResult
+    public func updateConfig(_ newConfig: AirTouchConfig, persist: Bool = true) -> Bool {
         do {
             try newConfig.validate()
         } catch {
-            return
+            shared.withLock { $0.lastConfigSaveError = "\(error)" }
+            notifyStateChange()
+            return false
         }
 
         let newMatcher = RuleMatcher(
@@ -520,7 +546,8 @@ public final class MultitouchSession: @unchecked Sendable {
             )
             self.ruleMatcher = newMatcher
         }
-        if persist {
+        let canPersist = shared.withLock { $0.persistenceEnabled }
+        if persist && canPersist {
             configQueue.async { [weak self] in
                 do {
                     try ConfigStore.save(newConfig)
@@ -532,6 +559,7 @@ public final class MultitouchSession: @unchecked Sendable {
             }
         }
         notifyStateChange()
+        return true
     }
 
     public func setPauseMode(_ mode: PauseMode) {
@@ -610,6 +638,15 @@ public final class MultitouchSession: @unchecked Sendable {
             let err = st.lastConfigSaveError
             st.lastConfigSaveError = nil
             return err
+        }
+    }
+
+    /// Returns (once) the outcome of the startup config load if it was not a clean load.
+    public func consumeConfigLoadOutcome() -> ConfigLoadOutcome? {
+        shared.withLock { st in
+            let outcome = st.pendingConfigLoadOutcome
+            st.pendingConfigLoadOutcome = nil
+            return outcome
         }
     }
 
@@ -1215,6 +1252,47 @@ public final class MultitouchSession: @unchecked Sendable {
     private func handleBridgeStatus(_ status: ATBridgeStatus) {
         shared.withLock { $0.bridgeStatus = status }
         notifyStateChange()
+        if status == ATBridgeStatusSanityTripped {
+            scheduleBridgeRecovery()
+        }
+    }
+
+    /// May be called on the MultitouchSupport HID thread from inside the frame callback, so it must
+    /// never reload synchronously (reload drains in-flight callbacks, including the caller).
+    private func scheduleBridgeRecovery() {
+        let now = CFAbsoluteTimeGetCurrent()
+        let delay: TimeInterval? = bridgeRecovery.withLock { st in
+            guard !st.scheduled else { return nil }
+            if st.lastAttemptAt > 0 && (now - st.lastAttemptAt) > Self.bridgeRecoveryResetInterval {
+                st.attempts = 0
+            }
+            guard st.attempts < Self.bridgeRecoveryDelays.count else { return nil }
+            let d = Self.bridgeRecoveryDelays[st.attempts]
+            st.attempts += 1
+            st.scheduled = true
+            return d
+        }
+        guard let delay else { return }
+
+        configQueue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            self.bridgeRecovery.withLock { st in
+                st.scheduled = false
+                st.lastAttemptAt = CFAbsoluteTimeGetCurrent()
+            }
+            // Only recover while the session is started (stop() clears clickTap).
+            self.lifecycleLock.lock()
+            let isStarted = self.clickTap != nil
+            self.lifecycleLock.unlock()
+            guard isStarted else { return }
+
+            let st = at_bridge_reload()
+            self.engineQueue.async { [weak self] in
+                self?.gestureEngine.reset()
+            }
+            self.handleBridgeStatus(st)
+            self.refreshAttachedDevices()
+        }
     }
 
     private func refreshAttachedDevices() {

@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Native macOS Multitouch Gesture Engine &amp; 34-Layout Window Manager</strong><br />
-  Built with Swift 6, SwiftUI, and a zero-allocation lock-free C multitouch bridge.<br />
+  Built with Swift 6, SwiftUI, and an allocation-free C multitouch bridge.<br />
   <strong>100% offline · Zero telemetry · Zero subscriptions · 2.2 MB · GPLv3</strong>
 </p>
 
@@ -159,6 +159,8 @@ See [`SECURITY.md`](SECURITY.md) for the complete security architecture and vuln
 - **Private Apple framework:** Raw touch data comes from Apple's private `MultitouchSupport.framework` (the same approach used by every third-party multitouch utility). Apple does not document it, so a future macOS update could break gesture input until AirTouch is updated. Window management uses only public Accessibility APIs.
 - **Supported:** macOS 14 Sonoma or later. If gestures stop working after a macOS update, please [open an issue](https://github.com/anilatasever/AirTouch/issues/new/choose) with your macOS version.
 - **Unsigned beta:** Until Developer ID notarization is funded, macOS Gatekeeper will warn on first launch (see below).
+- **No update checks, ever:** AirTouch never connects to the internet, so it cannot tell you about new versions. Watch the repository's *Releases* (GitHub → Watch → Custom → Releases) or use Homebrew to stay up to date.
+- **Upgrading from v2.0.1 or earlier:** the bundle identifier changed, so macOS asks for Accessibility permission once more. Your settings are kept.
 
 ---
 

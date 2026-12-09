@@ -434,3 +434,6 @@
 "preset.mediaDesk.subtitle" = "3F rotate volume, 3F hold Play/Pause, corner clicks for Mute & Desktop";
 "preset.appliedHUD" = "%@ (+%d rules)";
 "preset.alreadyAppliedHUD" = "Preset rules already active";
+
+"config.recoveredFromBackup" = "Your settings file could not be read, so AirTouch started with default settings. Your previous settings were NOT deleted: they were saved as \"%@\" in ~/Library/Application Support/AirTouch.";
+"config.unreadable" = "Your settings file could not be read safely (%@). AirTouch is using default settings for now and will not change the file on disk until it is fixed.";
