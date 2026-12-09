@@ -7,7 +7,7 @@
 <p align="center">
   <strong>Native macOS Multitouch Gesture Engine &amp; 34-Layout Window Manager</strong><br />
   Built with Swift 6, SwiftUI, and an allocation-free C multitouch bridge.<br />
-  <strong>100% offline · Zero telemetry · Zero subscriptions · 2.2 MB · GPLv3</strong>
+  <strong>100% offline · Zero telemetry · Zero subscriptions · 3.4 MB · GPLv3</strong>
 </p>
 
 <p align="center">
@@ -35,7 +35,7 @@
 
 ## Why AirTouch?
 
-Mac power users often combine a multitouch utility with a separate window manager. **AirTouch** puts trackpad / Magic Mouse gestures and window tiling into one small (**2.2 MB**), fully offline, open-source native app.
+Mac power users often combine a multitouch utility with a separate window manager. **AirTouch** puts trackpad / Magic Mouse gestures and window tiling into one small (**3.4 MB**), fully offline, open-source native app.
 
 There are great tools in this space already — here is how AirTouch relates to them:
 
@@ -95,7 +95,7 @@ flowchart LR
     RM --> AX["ActionExecutor\n(AXWindowManager / EventPoster /\nCoreDock / Shortcuts)"]
 ```
 
-- **Binary Size:** ~2.2 MB compressed universal-ready Swift 6 native bundle (zero Electron, zero third-party runtime dependencies).
+- **Binary Size:** ~3.4 MB compressed universal (Apple Silicon + Intel) Swift 6 native bundle (zero Electron, zero third-party runtime dependencies).
 - **Throughput Benchmark (`MultitouchParityAndBenchmarkTests`):** Processes **20,000 touch frames + 50,000 O(1) rule lookups** across 200 active rules in **~0.23 seconds** (~11 microseconds per frame including C ABI validation, palm filtering, gesture state machine, and rule matching).
 - **Zero Idle UI Overhead:** Settings & 60fps Touch Visualizer views are fully deallocated when the settings window closes.
 
@@ -103,7 +103,7 @@ flowchart LR
 
 ## Auditable Security & Privacy
 
-Because macOS gesture and window tools require **Accessibility** permission, AirTouch is designed for independent verification rather than blind trust. Every push runs **78 tests under ASan, UBSan, and TSan** plus **22 automated binary & source hardening checks** (`./scripts/security_checks.sh`) on [GitHub Actions](https://github.com/anilatasever/AirTouch/actions/workflows/ci.yml), and release zips are built by CI from tagged source.
+Because macOS gesture and window tools require **Accessibility** permission, AirTouch is designed for independent verification rather than blind trust. Every push runs **82 tests under ASan, UBSan, and TSan** plus **22 automated binary & source hardening checks** (`./scripts/security_checks.sh`) on [GitHub Actions](https://github.com/anilatasever/AirTouch/actions/workflows/ci.yml), and release zips are built by CI from tagged source.
 
 > These are automated, self-maintained checks — **not** a third-party security audit. Independent reviews are very welcome; see [`SECURITY.md`](SECURITY.md).
 
@@ -206,7 +206,7 @@ open /Applications/AirTouch.app
 ## Development & Testing
 
 ```bash
-# Standard test suite (78 tests across 8 suites, warnings treated as errors)
+# Standard test suite (82 tests across 8 suites, warnings treated as errors)
 ./scripts/test.sh
 
 # AddressSanitizer + UndefinedBehaviorSanitizer

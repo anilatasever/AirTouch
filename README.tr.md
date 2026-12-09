@@ -7,7 +7,7 @@
 <p align="center">
   <strong>Yerel (native) macOS Multitouch Hareket Motoru ve 34 Yerleşimli Pencere Yöneticisi</strong><br />
   Swift 6, SwiftUI ve bellek ayırmayan (allocation-free) bir C multitouch köprüsü ile geliştirildi.<br />
-  <strong>%100 çevrimdışı · Sıfır telemetri · Abonelik yok · 2,2 MB · GPLv3</strong>
+  <strong>%100 çevrimdışı · Sıfır telemetri · Abonelik yok · 3,4 MB · GPLv3</strong>
 </p>
 
 <p align="center">
@@ -34,7 +34,7 @@
 
 ## Neden AirTouch?
 
-Mac kullanıcıları genellikle trackpad hareketleri ve pencere yönetimi için iki ayrı uygulama kullanıyor. **AirTouch**, ikisini tek bir **2,2 MB**’lık, tamamen çevrimdışı ve açık kaynak (GPLv3) yerel Swift 6 uygulamasında birleştirir. (Sadece klavyeyle pencere yerleştirme istiyorsanız ücretsiz ve açık kaynak [Rectangle](https://github.com/rxhanson/Rectangle) da harika bir seçenek; AirTouch hareketler ile pencere yönetimini bir arada isteyenler için.)
+Mac kullanıcıları genellikle trackpad hareketleri ve pencere yönetimi için iki ayrı uygulama kullanıyor. **AirTouch**, ikisini tek bir **3,4 MB**’lık, tamamen çevrimdışı ve açık kaynak (GPLv3) yerel Swift 6 uygulamasında birleştirir. (Sadece klavyeyle pencere yerleştirme istiyorsanız ücretsiz ve açık kaynak [Rectangle](https://github.com/rxhanson/Rectangle) da harika bir seçenek; AirTouch hareketler ile pencere yönetimini bir arada isteyenler için.)
 
 - **Trackpad Hareketleri (2–5 Parmak):** Dokunma (Tap), fiziksel tık, Tip-Tap (`1+1`, `2+1`, `3+1`), kaydırma, kıstırma/açma, döndürme, bas-tut ve 4 etkileşimli köşe bölgesi.
 - **Magic Mouse ve Standart Fare:** Orta dokunma/tık, çok parmak hareketleri, Tip-Tap, yan fare tuşları (`B3–B5`) ve değiştirici tıklamalar (`fn`, `⌃`, `⌥`, `⌘`).
@@ -57,7 +57,7 @@ Mac kullanıcıları genellikle trackpad hareketleri ve pencere yönetimi için 
 
 ## Doğrulanabilir Güvenlik ve Gizlilik
 
-Erişilebilirlik (Accessibility) izni isteyen macOS uygulamalarında kör güven yerine kanıtlanabilir güvenlik sunar. Her push’ta [GitHub Actions](https://github.com/anilatasever/AirTouch/actions/workflows/ci.yml) üzerinde **78 test (ASan + UBSan + TSan)** ve **22 otomatik ikili/kaynak sertleştirme kontrolü** (`./scripts/security_checks.sh`) çalışır; sürüm zip’leri etiketlenmiş kaynaktan CI tarafından derlenir.
+Erişilebilirlik (Accessibility) izni isteyen macOS uygulamalarında kör güven yerine kanıtlanabilir güvenlik sunar. Her push’ta [GitHub Actions](https://github.com/anilatasever/AirTouch/actions/workflows/ci.yml) üzerinde **82 test (ASan + UBSan + TSan)** ve **22 otomatik ikili/kaynak sertleştirme kontrolü** (`./scripts/security_checks.sh`) çalışır; sürüm zip’leri etiketlenmiş kaynaktan CI tarafından derlenir.
 
 > Bunlar projenin kendi otomatik kontrolleridir — bağımsız bir güvenlik **denetimi değildir**. Bağımsız incelemelere açığız; bkz. [`SECURITY.md`](SECURITY.md).
 

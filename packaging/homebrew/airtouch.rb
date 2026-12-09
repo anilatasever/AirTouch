@@ -3,10 +3,10 @@
 # (https://github.com/anilatasever/homebrew-tap), then users install with:
 #   brew install --cask anilatasever/tap/airtouch
 cask "airtouch" do
-  version "2.0.1"
-  sha256 "f00df779a8cb0597409dfedfc552234b3a62887d785c05d4d7caec29914fa129"
+  version "2.0.2"
+  sha256 "3ad20592c44f53db5388dbf3a3c5d852a32de59ec282ac9a6fcb6d369eddf12e"
 
-  url "https://github.com/anilatasever/AirTouch/releases/download/v#{version}/AirTouch-v#{version}-macOS-arm64.zip"
+  url "https://github.com/anilatasever/AirTouch/releases/download/v#{version}/AirTouch-v#{version}-macOS-universal.zip"
   name "AirTouch"
   desc "Offline multitouch gesture engine and window manager"
   homepage "https://anilatasever.github.io/AirTouch/"
@@ -16,9 +16,6 @@ cask "airtouch" do
     strategy :github_latest
   end
 
-  # v2.0.1 ships an arm64-only build. Once a universal zip is published, change the
-  # url to `...-macOS-universal.zip` and remove this line.
-  depends_on arch: :arm64
   depends_on macos: ">= :sonoma"
 
   app "AirTouch.app"
