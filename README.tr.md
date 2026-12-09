@@ -75,7 +75,7 @@ Detaylar için [`SECURITY.md`](SECURITY.md) dosyasını inceleyin.
 - **Özel Apple framework’ü:** Ham dokunma verisi Apple’ın belgelenmemiş `MultitouchSupport.framework`’ünden gelir (tüm üçüncü parti multitouch araçları bu yöntemi kullanır). Gelecekteki bir macOS güncellemesi hareket girdisini AirTouch güncellenene kadar bozabilir. Pencere yönetimi yalnızca herkese açık Accessibility API’lerini kullanır.
 - **Desteklenen sürümler:** macOS 14 Sonoma ve sonrası. Bir macOS güncellemesinden sonra hareketler çalışmazsa lütfen macOS sürümünüzle birlikte [issue açın](https://github.com/anilatasever/AirTouch/issues/new/choose).
 - **İmzasız beta:** Developer ID notarization desteklenene kadar ilk açılışta Gatekeeper uyarısı görünür (aşağıya bakın).
-- **Güncelleme kontrolü yok:** AirTouch asla internete bağlanmaz, bu yüzden yeni sürümleri kendisi bildiremez. Güncel kalmak için repodaki *Releases* bildirimlerini açın (GitHub → Watch → Custom → Releases) veya Homebrew kullanın.
+- **Güncelleme kontrolü yok:** AirTouch asla internete bağlanmaz, bu yüzden yeni sürümleri kendisi bildiremez. Güncel kalmak için repodaki *Releases* bildirimlerini açın (GitHub → Watch → Custom → Releases).
 - **v2.0.1 veya öncesinden yükseltenler:** Uygulama kimliği (bundle ID) değiştiği için macOS Erişilebilirlik iznini bir kez daha ister. Ayarlarınız korunur.
 - **Intel Mac:** v2.0.2 ve sonrasındaki hazır paketler **universal**’dır (Apple Silicon + Intel) ve etiketlenmiş kaynaktan GitHub Actions tarafından derlenip doğrulanır.
 

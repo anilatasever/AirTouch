@@ -2,6 +2,11 @@
 
 All notable changes to **AirTouch** are documented in this file.
 
+## [Unreleased]
+
+### Removed
+- Homebrew cask template (`packaging/homebrew/`): AirTouch is distributed only via GitHub Releases.
+
 ## [2.0.2] — 2026-12-09
 
 ### Added
