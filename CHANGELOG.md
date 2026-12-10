@@ -4,6 +4,12 @@ All notable changes to **AirTouch** are documented in this file.
 
 ## [Unreleased]
 
+### Security
+- **The on-disk settings file is now authenticated.** Every save also writes `config.json.hmac`, an HMAC-SHA256 of the exact bytes written, keyed by a random per-install secret stored in the login Keychain (generic password `io.github.anilatasever.airtouch.config-integrity`). If the MAC is missing or wrong at launch, the config goes through the same lock as an imported profile: rules that click, type, send keyboard shortcuts, open URLs, launch apps, run Shortcuts, quit apps, or close windows are disabled until confirmed, `launchAtLogin` / `windowHotkeysEnabled` / per-rule `overrideSystemConflict` are reset, and the user is told. Previously any same-user process without Accessibility permission could write enabled *Type Text* / *Open URL* / *Launch App* rules into `config.json` and have AirTouch run them with its Accessibility grant on the next launch.
+- **Upgrading from 2.0.3 or earlier:** existing configs have no MAC yet, so on the first launch the rules above are switched off once (none are deleted; this includes the default middle-click rules) and can be turned back on with *Confirm & Enable*. The locked config is then saved and signed, so this happens only once.
+- Imported profiles: *Mouse Click* rules are now locked until confirmed, and the per-rule `overrideSystemConflict` flag is reset on import and merge.
+- `security_checks.sh`: Keychain APIs remain forbidden in `Sources/` except in `ConfigIntegrity.swift`, which may only read/add its single fixed generic-password item.
+
 ## [2.0.3] — 2026-12-09
 
 ### Security

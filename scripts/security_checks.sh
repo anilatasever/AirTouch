@@ -54,8 +54,8 @@ else
     pass "No forbidden C shell/process/socket symbols imported"
 fi
 
-# 5. Zero forbidden shell, AppleScript, network, IPC listener, pasteboard, Keychain, HID-open, or logging APIs in Sources/
-FORBIDDEN_PATTERN="((^|[^A-Za-z0-9_])/bin/(sh|zsh|bash)\b|NSTask|NSAppleScript|URLSession|NWConnection|CFStreamCreatePair|IOHIDManagerOpen|NSPasteboard|CFMessagePortCreateLocal|NSXPCListener|NSDistributedNotificationCenter|SecItemCopyMatching|\b(print|debugPrint|NSLog|os_log)\s*\(|dlopen\([^k])"
+# 5. Zero forbidden shell, AppleScript, network, IPC listener, pasteboard, HID-open, or logging APIs in Sources/
+FORBIDDEN_PATTERN="((^|[^A-Za-z0-9_])/bin/(sh|zsh|bash)\b|NSTask|NSAppleScript|URLSession|NWConnection|CFStreamCreatePair|IOHIDManagerOpen|NSPasteboard|CFMessagePortCreateLocal|NSXPCListener|NSDistributedNotificationCenter|\b(print|debugPrint|NSLog|os_log)\s*\(|dlopen\([^k])"
 # Indirect network paths that do not show up in `otool -L` (Foundation loads CFNetwork lazily):
 # URL loading APIs, sockets, reachability/path monitors, web views, and remote `contentsOf:` reads.
 FORBIDDEN_PATTERN="${FORBIDDEN_PATTERN}|URLRequest|NSURLConnection|NSURLSession|CFSocket|CFHost|SCNetworkReachability|NWPathMonitor|NWListener|NWBrowser|WKWebView|SFSafariViewController|contentsOf: *URL\(string"
@@ -63,7 +63,26 @@ if grep -rnE "$FORBIDDEN_PATTERN" "$ROOT_DIR/Sources" >/dev/null 2>&1; then
     fail "Forbidden shell/network/IPC/pasteboard/AppleScript/HID-open/logging pattern found in Sources/"
     grep -rnE "$FORBIDDEN_PATTERN" "$ROOT_DIR/Sources"
 else
-    pass "Zero forbidden shell, IPC, pasteboard, Keychain, AppleScript, network, HID-open, or logging calls in Sources/"
+    pass "Zero forbidden shell, IPC, pasteboard, AppleScript, network, HID-open, or logging calls in Sources/"
+fi
+
+# 5b. Keychain access is confined to the config-integrity key (ConfigIntegrity.swift), one generic-password
+#     item with a fixed service name. Everything else in Sources/ stays Keychain-free.
+KEYCHAIN_PATTERN="SecItem(CopyMatching|Add|Update|Delete)|SecKeychain[A-Za-z]*\\(|SecAccess[A-Za-z]*\\(|kSecClass(InternetPassword|Certificate|Key|Identity)\\b"
+INTEGRITY_FILE="$ROOT_DIR/Sources/AirTouchCore/ConfigIntegrity.swift"
+KEYCHAIN_OUTSIDE="$(grep -rnE "$KEYCHAIN_PATTERN" "$ROOT_DIR/Sources" | grep -v "^$INTEGRITY_FILE:" || true)"
+if [[ -n "$KEYCHAIN_OUTSIDE" ]]; then
+    fail "Keychain API used outside ConfigIntegrity.swift"
+    echo "$KEYCHAIN_OUTSIDE"
+elif [[ -f "$INTEGRITY_FILE" ]] && \
+     grep -qE "SecItem(Update|Delete)|SecKeychain|SecAccess|kSecClass(InternetPassword|Certificate|Key|Identity)\b|kSecMatchLimitAll" "$INTEGRITY_FILE"; then
+    fail "ConfigIntegrity.swift uses Keychain APIs beyond read/add of its own generic-password item"
+elif [[ -f "$INTEGRITY_FILE" ]] && \
+     [[ "$(grep -c "kSecClass as String: kSecClassGenericPassword" "$INTEGRITY_FILE")" -eq 1 ]] && \
+     grep -q 'static let service = "io.github.anilatasever.airtouch.config-integrity"' "$INTEGRITY_FILE"; then
+    pass "Keychain use confined to one fixed generic-password item (config integrity key)"
+else
+    fail "ConfigIntegrity.swift missing or not pinned to its fixed generic-password item"
 fi
 
 # 6. Zero global keyboard CGEventTap masks (both fully-qualified and shorthand in ClickTap.swift)

@@ -372,6 +372,10 @@ final class AppState {
                 importAlertMessage = L10n.format("config.recoveredFromBackup", backupFileName)
             case .unreadable(let reason):
                 importAlertMessage = L10n.format("config.unreadable", reason)
+            case .lockedUnverified(let lockedRuleCount):
+                // Same review flow as an imported profile: locked rules show "Confirm & Enable"
+                // with their exact targets in the gesture list.
+                importAlertMessage = L10n.format("config.lockedUnverified", lockedRuleCount)
             }
         }
         if let saveErr = session.consumeConfigSaveError(), importAlertMessage == nil {

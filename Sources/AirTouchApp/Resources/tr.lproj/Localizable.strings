@@ -219,7 +219,7 @@
 "general.profiles" = "Profil Yedekleme ve İçe Aktarma";
 "general.export" = "Profili Dışa Aktar (JSON)…";
 "general.import" = "Profili İçe Aktar (JSON)…";
-"general.importShortcutNotice" = "Güvenlik gereği içe aktarılan; Kestirme çalıştıran, URL açan, uygulama başlatan, metin yazan, klavye kısayolu gönderen, uygulamadan çıkan veya pencere kapatan kurallar pasif eklendi. Etkinleştirmeden önce hedeflerini doğrulayıp onaylayın.";
+"general.importShortcutNotice" = "Güvenlik gereği içe aktarılan; tıklayan, Kestirme çalıştıran, URL açan, uygulama başlatan, metin yazan, klavye kısayolu gönderen, uygulamadan çıkan veya pencere kapatan kurallar pasif eklendi. Etkinleştirmeden önce hedeflerini doğrulayıp onaylayın.";
 "import.previewTitle" = "Profil İçe Aktarma Önizlemesi";
 "import.previewSummary" = "Bu profilde %d hareket kuralı ve %d hariç tutulan uygulama bulunuyor.";
 "import.previewLocked" = "%d dış eylem kuralı güvenlik gereği pasif olarak eklenecek ve manuel onay gerektirecek.";
@@ -437,3 +437,4 @@
 
 "config.recoveredFromBackup" = "Ayar dosyanız okunamadığı için AirTouch varsayılan ayarlarla başlatıldı. Eski ayarlarınız SİLİNMEDİ: ~/Library/Application Support/AirTouch klasöründe \"%@\" adıyla yedeklendi.";
 "config.unreadable" = "Ayar dosyanız güvenli şekilde okunamadı (%@). AirTouch şimdilik varsayılan ayarlarla çalışıyor ve sorun giderilene kadar diskteki dosyayı değiştirmeyecek.";
+"config.lockedUnverified" = "Ayar dosyanız en son bu AirTouch kopyası tarafından kaydedilmemiş (eski bir AirTouch sürümü veya başka bir program değiştirmiş). Güvenlik gereği tıklayan, metin yazan, klavye kısayolu gönderen, URL açan, uygulama başlatan, Kestirme çalıştıran, uygulamadan çıkan veya pencere kapatan %d kural kapatıldı; Girişte Başlat ve pencere kısayolları ayarlarda kapatıldı. Hiçbir kural silinmedi: Hareketler bölümünde her birini inceleyip \"Onayla ve Etkinleştir\" ile yeniden açabilirsiniz.";
