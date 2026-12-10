@@ -31,6 +31,11 @@ public enum ConfigLoadOutcome: Sendable, Equatable {
     /// The config could not be read safely (unsafe file type/ownership or I/O error).
     /// Defaults are used in memory only and nothing is written until the next launch.
     case unreadable(reason: String)
+    /// The config was valid but its integrity MAC was missing or wrong: it was not written by this
+    /// install of AirTouch (a same-user process, or a version before the MAC existed). It went through
+    /// the import lock: `lockedRuleCount` rules now need manual confirmation, and `launchAtLogin` /
+    /// `windowHotkeysEnabled` were reset. No rule was removed.
+    case lockedUnverified(lockedRuleCount: Int)
 }
 
 public struct AirTouchConfig: Codable, Sendable, Equatable {
@@ -595,16 +600,28 @@ public enum ConfigStore {
     /// and disables all external-execution/text-injection rules (Shortcuts, Open URL, Launch App, Type Text)
     /// until the user explicitly reviews and confirms them.
     public static func importData(_ data: Data) throws -> AirTouchConfig {
-        var config = try decodeStrict(from: data)
+        applyImportLock(to: try decodeStrict(from: data))
+    }
+
+    /// The import lock applied to any config AirTouch did not write itself (imported profiles and
+    /// on-disk configs without a valid integrity MAC). Never removes rules.
+    public static func applyImportLock(to config: AirTouchConfig) -> AirTouchConfig {
+        var config = config
         config.launchAtLogin = false
         config.windowHotkeysEnabled = false
         for i in config.rules.indices {
-            if config.rules[i].action.requiresImportConfirmation {
-                config.rules[i].isEnabled = false
-                config.rules[i].requiresManualConfirmation = true
-            }
+            lockImportedRule(&config.rules[i])
         }
         return config
+    }
+
+    private static func lockImportedRule(_ rule: inout GestureRule) {
+        // Re-enabling a gesture that conflicts with a macOS system gesture is a local decision only.
+        rule.overrideSystemConflict = false
+        if rule.action.requiresImportConfirmation {
+            rule.isEnabled = false
+            rule.requiresManualConfirmation = true
+        }
     }
 
     /// Safely merges imported rules into an existing config while preserving local settings,
@@ -613,10 +630,7 @@ public enum ConfigStore {
         var merged = existing
         var seenIDs = Set(existing.rules.map(\.id))
         for var rule in imported.rules {
-            if rule.action.requiresImportConfirmation {
-                rule.isEnabled = false
-                rule.requiresManualConfirmation = true
-            }
+            lockImportedRule(&rule)
             if seenIDs.contains(rule.id) {
                 rule.id = UUID()
             }
@@ -641,7 +655,7 @@ public enum ConfigStore {
 
     /// Exports config atomically with 0600 permissions without altering user's chosen parent folder permissions.
     public static func exportFile(_ config: AirTouchConfig, to url: URL) throws {
-        try writeAtomic0600(config, to: url, tightenParentDirPermissions: false)
+        try writeAtomic0600(config, to: url, tightenParentDirPermissions: false, keyProvider: nil)
     }
 
     public static func encode(_ config: AirTouchConfig) throws -> Data {
@@ -657,11 +671,42 @@ public enum ConfigStore {
 
     /// Loads config safely without following symlinks (`O_DIRECTORY | O_NOFOLLOW`), blocking on FIFOs,
     /// trusting group/world-writable files, or trusting files/dirs owned by another UID.
-    public static func load(from url: URL = defaultConfigURL) throws -> AirTouchConfig {
+    ///
+    /// The config is only trusted as-is when its sidecar HMAC (`config.json.hmac`, keyed by the
+    /// per-install Keychain secret) matches the exact bytes on disk. Otherwise it goes through
+    /// `applyImportLock`, exactly like an imported profile.
+    public static func load(
+        from url: URL = defaultConfigURL,
+        keyProvider: (any ConfigIntegrityKeyProviding)? = nil
+    ) throws -> AirTouchConfig {
+        try loadVerified(from: url, keyProvider: keyProvider).config
+    }
+
+    /// Like `load`, and also reports whether the integrity check failed (`verified == false`) and,
+    /// if so, whether the import lock changed anything (`lockChanged`).
+    /// A missing config yields defaults with `verified == true`.
+    public static func loadVerified(
+        from url: URL = defaultConfigURL,
+        keyProvider: (any ConfigIntegrityKeyProviding)? = nil
+    ) throws -> (config: AirTouchConfig, verified: Bool, lockChanged: Bool) {
         guard let data = try readBoundedRegularFile(from: url, allowMissing: true, strictOwnership: true) else {
-            return localizedDefaultConfig()
+            return (localizedDefaultConfig(), true, false)
         }
-        return try decodeStrict(from: data)
+        let config = try decodeStrict(from: data)
+        let provider = keyProvider ?? ConfigIntegrity.defaultKeyProvider(for: url)
+        if ConfigIntegrity.verify(data: data, storedHexMAC: readStoredMAC(for: url), key: provider.integrityKey()) {
+            return (config, true, false)
+        }
+        let locked = applyImportLock(to: config)
+        return (locked, false, locked != config)
+    }
+
+    /// Reads the sidecar MAC with the same no-symlink / owner / 0600 rules as the config.
+    /// Any problem reading it is treated as "no MAC" (fail-safe: the config gets locked).
+    private static func readStoredMAC(for url: URL) -> Data? {
+        let macURL = url.deletingLastPathComponent()
+            .appendingPathComponent(ConfigIntegrity.macFileName(forConfigFileName: url.lastPathComponent))
+        return try? readBoundedRegularFile(from: macURL, allowMissing: true, strictOwnership: true)
     }
 
     /// Default profile with rule names in the user's preferred language (Turkish or English).
@@ -675,9 +720,25 @@ public enum ConfigStore {
     ///   `config.broken-<timestamp>-<id>.json` (bytes untouched) before defaults are used;
     /// - unsafe file type, foreign ownership, or I/O errors: nothing is touched on disk and the
     ///   caller must not persist until the next launch (`.unreadable`).
-    public static func loadWithRecovery(from url: URL = defaultConfigURL) -> (config: AirTouchConfig, outcome: ConfigLoadOutcome) {
+    /// - valid config without a valid integrity MAC: the import lock is applied and the locked config
+    ///   is saved (and signed) right away, so the user reviews it once (`.lockedUnverified`).
+    public static func loadWithRecovery(
+        from url: URL = defaultConfigURL,
+        keyProvider: (any ConfigIntegrityKeyProviding)? = nil
+    ) -> (config: AirTouchConfig, outcome: ConfigLoadOutcome) {
         do {
-            return (try load(from: url), .loaded)
+            let (config, verified, lockChanged) = try loadVerified(from: url, keyProvider: keyProvider)
+            if verified {
+                return (config, .loaded)
+            }
+            // Re-sign the locked config so the review happens once. If saving fails, the next launch
+            // simply locks again; nothing is lost because no rule is ever removed.
+            try? save(config, to: url, keyProvider: keyProvider)
+            guard lockChanged else {
+                return (config, .loaded)
+            }
+            let lockedCount = config.rules.filter(\.requiresManualConfirmation).count
+            return (config, .lockedUnverified(lockedRuleCount: lockedCount))
         } catch let error as ConfigError {
             switch error {
             case .unsafeFileType, .ioFailed:
@@ -738,8 +799,19 @@ public enum ConfigStore {
 
     /// Writes config atomically via descriptor-relative (`openat`/`renameat`) syscalls with strict 0600 permissions
     /// and anti-symlink/anti-TOCTOU parent directory verification.
-    public static func save(_ config: AirTouchConfig, to url: URL = defaultConfigURL) throws {
-        try writeAtomic0600(config, to: url, tightenParentDirPermissions: true)
+    /// Also writes `config.json.hmac` (HMAC-SHA256 of the exact bytes written, keyed by the per-install
+    /// Keychain secret) so `load` can tell AirTouch's own writes from files planted by other processes.
+    public static func save(
+        _ config: AirTouchConfig,
+        to url: URL = defaultConfigURL,
+        keyProvider: (any ConfigIntegrityKeyProviding)? = nil
+    ) throws {
+        try writeAtomic0600(
+            config,
+            to: url,
+            tightenParentDirPermissions: true,
+            keyProvider: keyProvider ?? ConfigIntegrity.defaultKeyProvider(for: url)
+        )
     }
 
     private static func validatedFileName(from url: URL) throws -> (dirPath: String, fileName: String) {
@@ -844,7 +916,8 @@ public enum ConfigStore {
     private static func writeAtomic0600(
         _ config: AirTouchConfig,
         to url: URL,
-        tightenParentDirPermissions: Bool
+        tightenParentDirPermissions: Bool,
+        keyProvider: (any ConfigIntegrityKeyProviding)?
     ) throws {
         let data = try encode(config)
         let (dirPath, fileName) = try validatedFileName(from: url)
@@ -896,6 +969,31 @@ public enum ConfigStore {
             }
         } else if errno != ENOENT {
             throw ConfigError.ioFailed("fstatat failed on config target (errno \(errno))")
+        }
+
+        try writeFileAtomic0600(data, dirFD: dirFD, fileName: fileName)
+
+        guard let keyProvider else { return }
+        let macName = ConfigIntegrity.macFileName(forConfigFileName: fileName)
+        if let key = keyProvider.integrityKey() {
+            let macData = ConfigIntegrity.encodeMAC(ConfigIntegrity.mac(for: data, key: key))
+            try writeFileAtomic0600(macData, dirFD: dirFD, fileName: macName)
+        } else {
+            // No key available: drop any stale MAC so the next load locks instead of trusting it.
+            _ = unlinkat(dirFD, macName, 0)
+        }
+    }
+
+    /// Writes `data` to a fresh `O_EXCL | O_NOFOLLOW` temp file in `dirFD` with mode 0600, fsyncs it,
+    /// then `renameat`s it over `fileName` (which must be a regular file if it exists).
+    private static func writeFileAtomic0600(_ data: Data, dirFD: Int32, fileName: String) throws {
+        var dstStat = stat()
+        if fstatat(dirFD, fileName, &dstStat, AT_SYMLINK_NOFOLLOW) == 0 {
+            guard (dstStat.st_mode & S_IFMT) == S_IFREG else {
+                throw ConfigError.unsafeFileType
+            }
+        } else if errno != ENOENT {
+            throw ConfigError.ioFailed("fstatat failed on target (errno \(errno))")
         }
 
         let tempName = ".config.\(UUID().uuidString).tmp"

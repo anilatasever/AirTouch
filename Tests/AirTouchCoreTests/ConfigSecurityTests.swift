@@ -1,4 +1,5 @@
 import AirTouchCore
+import CryptoKit
 import Foundation
 import Testing
 
@@ -89,7 +90,7 @@ struct ConfigSecurityTests {
             GestureRule(
                 name: "Safe Tap",
                 trigger: .trackpadTap(fingers: 3),
-                action: .mouseClick(.middle),
+                action: .window(.leftHalf),
                 isEnabled: true
             ),
             GestureRule(
@@ -260,5 +261,167 @@ struct ConfigSecurityTests {
         let decodedLegacy = try ConfigStore.decodeStrict(from: legacyData)
         #expect(decodedLegacy.rules[0].requiredModifiers.isEmpty)
         #expect(decodedLegacy.rules[0].overrideSystemConflict == false)
+    }
+
+    // MARK: - On-disk config integrity (HMAC) and import-lock gaps
+
+    private static func makeTempDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AirTouchTest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        return dir
+    }
+
+    private static func dangerousConfig() -> AirTouchConfig {
+        AirTouchConfig(
+            rules: [
+                GestureRule(name: "Type", trigger: .trackpadTap(fingers: 3), action: .typeText("rm -rf ~"), isEnabled: true),
+                GestureRule(name: "URL", trigger: .trackpadTap(fingers: 4), action: .openURL("https://example.com"), isEnabled: true),
+                GestureRule(name: "App", trigger: .trackpadTap(fingers: 5), action: .launchApp(bundleID: "com.apple.Terminal"), isEnabled: true),
+                GestureRule(name: "Shortcut", trigger: .trackpadHold(fingers: 3), action: .runShortcut(name: "Daily"), isEnabled: true),
+                GestureRule(name: "Keys", trigger: .trackpadClick(fingers: 4),
+                            action: .keyboardShortcut(keyCode: 51, modifiers: [.command]), isEnabled: true),
+                GestureRule(name: "Click", trigger: .magicMouseMiddleTap, action: .mouseClick(.left), isEnabled: true),
+                GestureRule(name: "Override", trigger: .trackpadSwipe(fingers: 4, direction: .left),
+                            action: .window(.leftHalf), overrideSystemConflict: true, isEnabled: true)
+            ],
+            launchAtLogin: true,
+            windowHotkeysEnabled: true
+        )
+    }
+
+    private static func expectLocked(_ config: AirTouchConfig, original: AirTouchConfig) {
+        #expect(config.rules.count == original.rules.count, "No rule may be dropped")
+        #expect(config.rules.map(\.id) == original.rules.map(\.id))
+        #expect(config.launchAtLogin == false)
+        #expect(config.windowHotkeysEnabled == false)
+        for rule in config.rules {
+            #expect(rule.overrideSystemConflict == false, "\(rule.name) kept overrideSystemConflict")
+            if rule.action.requiresImportConfirmation {
+                #expect(!rule.isEnabled, "\(rule.name) must be disabled")
+                #expect(rule.requiresManualConfirmation, "\(rule.name) must require confirmation")
+            }
+        }
+        // The non-dangerous rule is kept enabled (only its override is reset).
+        #expect(config.rules.first { $0.name == "Override" }?.isEnabled == true)
+    }
+
+    @Test("Planted config without an integrity MAC loads locked, is re-signed, and keeps every rule")
+    func plantedConfigWithoutMACLoadsLocked() throws {
+        let dir = try Self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("config.json")
+        let provider = EphemeralConfigIntegrityKeyProvider()
+        let original = Self.dangerousConfig()
+
+        // Another same-user process writes the file directly (valid JSON, correct mode, no MAC).
+        try ConfigStore.encode(original).write(to: url)
+        _ = chmod(url.path, 0o600)
+
+        let plain = try ConfigStore.load(from: url, keyProvider: provider)
+        Self.expectLocked(plain, original: original)
+
+        let (config, outcome) = ConfigStore.loadWithRecovery(from: url, keyProvider: provider)
+        Self.expectLocked(config, original: original)
+        #expect(outcome == .lockedUnverified(lockedRuleCount: 6))
+
+        // The locked result was saved and signed: the next launch loads it as-is, no second prompt.
+        let (again, againOutcome) = ConfigStore.loadWithRecovery(from: url, keyProvider: provider)
+        #expect(againOutcome == .loaded)
+        #expect(again == config)
+        let macURL = dir.appendingPathComponent("config.json.hmac")
+        let attrs = try FileManager.default.attributesOfItem(atPath: macURL.path)
+        #expect(attrs[.posixPermissions] as? Int == 0o600)
+    }
+
+    @Test("Config with a wrong, foreign-key, or tampered MAC loads locked")
+    func plantedConfigWithWrongMACLoadsLocked() throws {
+        let dir = try Self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("config.json")
+        let macURL = dir.appendingPathComponent("config.json.hmac")
+        let provider = EphemeralConfigIntegrityKeyProvider()
+        let original = Self.dangerousConfig()
+        let data = try ConfigStore.encode(original)
+
+        // 1. Garbage MAC.
+        try data.write(to: url)
+        try Data(String(repeating: "0", count: 64).utf8).write(to: macURL)
+        _ = chmod(url.path, 0o600); _ = chmod(macURL.path, 0o600)
+        Self.expectLocked(try ConfigStore.load(from: url, keyProvider: provider), original: original)
+
+        // 2. Valid-looking MAC made with a different key (attacker cannot read the Keychain key).
+        let foreignMAC = ConfigIntegrity.mac(for: data, key: SymmetricKey(size: .bits256))
+        try Data(foreignMAC.map { String(format: "%02x", $0) }.joined().utf8).write(to: macURL)
+        Self.expectLocked(try ConfigStore.load(from: url, keyProvider: provider), original: original)
+
+        // 3. App-signed safe config whose bytes are then edited in place.
+        try ConfigStore.save(AirTouchConfig(rules: []), to: url, keyProvider: provider)
+        try data.write(to: url)
+        Self.expectLocked(try ConfigStore.load(from: url, keyProvider: provider), original: original)
+
+        // 4. No key available (Keychain locked/denied): fail safe, lock.
+        try ConfigStore.save(original, to: url, keyProvider: provider)
+        let noKey = EphemeralConfigIntegrityKeyProvider(key: nil)
+        Self.expectLocked(try ConfigStore.load(from: url, keyProvider: noKey), original: original)
+    }
+
+    @Test("Config saved by the app loads unchanged, dangerous rules included")
+    func appSavedConfigLoadsUnchanged() throws {
+        let dir = try Self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("config.json")
+        let provider = EphemeralConfigIntegrityKeyProvider()
+        let original = Self.dangerousConfig()
+
+        try ConfigStore.save(original, to: url, keyProvider: provider)
+        #expect(try ConfigStore.load(from: url, keyProvider: provider) == original)
+        let (config, outcome) = ConfigStore.loadWithRecovery(from: url, keyProvider: provider)
+        #expect(outcome == .loaded)
+        #expect(config == original)
+    }
+
+    @Test("Unverified config that needs no locking loads without a prompt")
+    func unverifiedHarmlessConfigLoadsQuietly() throws {
+        let dir = try Self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("config.json")
+        let provider = EphemeralConfigIntegrityKeyProvider()
+        let harmless = AirTouchConfig(rules: [
+            GestureRule(name: "Max", trigger: .trackpadTap(fingers: 4), action: .window(.maximize), isEnabled: true)
+        ])
+        try ConfigStore.encode(harmless).write(to: url)
+        _ = chmod(url.path, 0o600)
+        let (config, outcome) = ConfigStore.loadWithRecovery(from: url, keyProvider: provider)
+        #expect(outcome == .loaded)
+        #expect(config == harmless)
+    }
+
+    @Test("Imported mouseClick rules come in disabled and require confirmation")
+    func importLocksMouseClick() throws {
+        let source = AirTouchConfig(rules: [
+            GestureRule(name: "Click", trigger: .trackpadTap(fingers: 3), action: .mouseClick(.left), isEnabled: true)
+        ])
+        let imported = try ConfigStore.importData(try ConfigStore.encode(source))
+        #expect(imported.rules[0].isEnabled == false)
+        #expect(imported.rules[0].requiresManualConfirmation == true)
+
+        let merged = try ConfigStore.mergeImported(source, into: AirTouchConfig(rules: []))
+        #expect(merged.rules[0].isEnabled == false)
+        #expect(merged.rules[0].requiresManualConfirmation == true)
+    }
+
+    @Test("Imported overrideSystemConflict is reset to false on import and merge")
+    func importResetsOverrideSystemConflict() throws {
+        let source = AirTouchConfig(rules: [
+            GestureRule(name: "Override", trigger: .trackpadSwipe(fingers: 4, direction: .left),
+                        action: .window(.leftHalf), overrideSystemConflict: true, isEnabled: true)
+        ])
+        let imported = try ConfigStore.importData(try ConfigStore.encode(source))
+        #expect(imported.rules[0].overrideSystemConflict == false)
+        #expect(imported.rules[0].isEnabled == true)
+
+        let merged = try ConfigStore.mergeImported(source, into: AirTouchConfig(rules: []))
+        #expect(merged.rules[0].overrideSystemConflict == false)
     }
 }

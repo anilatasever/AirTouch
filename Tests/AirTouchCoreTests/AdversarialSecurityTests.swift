@@ -529,7 +529,7 @@ struct AdversarialSecurityTests {
     func importLocksAllExternalActionsAndResetsLaunchAtLogin() throws {
         let cfg = AirTouchConfig(
             rules: [
-                GestureRule(name: "Safe Click", trigger: .trackpadTap(fingers: 3), action: .mouseClick(.middle), isEnabled: true),
+                GestureRule(name: "Safe Window", trigger: .trackpadTap(fingers: 3), action: .window(.leftHalf), isEnabled: true),
                 GestureRule(name: "External URL", trigger: .trackpadTap(fingers: 4), action: .openURL("https://example.com"), isEnabled: true),
                 GestureRule(name: "External App", trigger: .trackpadTap(fingers: 5), action: .launchApp(bundleID: "com.apple.Terminal"), isEnabled: true),
                 GestureRule(name: "External Shortcut", trigger: .trackpadHold(fingers: 3), action: .runShortcut(name: "Daily"), isEnabled: true)

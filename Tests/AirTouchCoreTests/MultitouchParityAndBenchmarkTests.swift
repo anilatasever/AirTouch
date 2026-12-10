@@ -424,7 +424,10 @@ struct MultitouchParityAndBenchmarkTests {
                 #expect(!rules.isEmpty)
                 for rule in rules {
                     #expect(rule.isValid, "Invalid rule in preset \(preset): \(rule.name)")
-                    #expect(!rule.action.requiresImportConfirmation, "Preset \(preset) must only use built-in safe actions")
+                    // Presets are first-party and applied locally (not imported), so built-in mouse
+                    // clicks are fine; anything that runs external targets or injects input is not.
+                    let isMouseClick: Bool = { if case .mouseClick = rule.action { return true }; return false }()
+                    #expect(isMouseClick || !rule.action.requiresImportConfirmation, "Preset \(preset) must only use built-in safe actions")
                     let conflict = ConflictDetector.evaluate(
                         trigger: rule.trigger,
                         requiredModifiers: rule.requiredModifiers,

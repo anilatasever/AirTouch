@@ -219,7 +219,7 @@
 "general.profiles" = "Profile Backup & Import";
 "general.export" = "Export Profile (JSON)…";
 "general.import" = "Import Profile (JSON)…";
-"general.importShortcutNotice" = "For security, imported rules that run Shortcuts, open URLs, launch apps, type text, send keyboard shortcuts, quit apps, or close windows were added disabled. Review their exact targets before enabling.";
+"general.importShortcutNotice" = "For security, imported rules that click, run Shortcuts, open URLs, launch apps, type text, send keyboard shortcuts, quit apps, or close windows were added disabled. Review their exact targets before enabling.";
 "import.previewTitle" = "Profile Import Preview";
 "import.previewSummary" = "This profile contains %d gesture rule(s) and %d excluded app(s).";
 "import.previewLocked" = "%d external-action rule(s) will be imported disabled until manually confirmed.";
@@ -437,3 +437,4 @@
 
 "config.recoveredFromBackup" = "Your settings file could not be read, so AirTouch started with default settings. Your previous settings were NOT deleted: they were saved as \"%@\" in ~/Library/Application Support/AirTouch.";
 "config.unreadable" = "Your settings file could not be read safely (%@). AirTouch is using default settings for now and will not change the file on disk until it is fixed.";
+"config.lockedUnverified" = "Your settings file was not last saved by this copy of AirTouch (an older AirTouch version, or another program changed it). For security, %d rule(s) that click, type, send keyboard shortcuts, open URLs, launch apps, run Shortcuts, quit apps, or close windows were turned off, and Launch at Login and window hotkeys were switched off in the settings. No rule was deleted: review each one under Gestures and use \"Confirm & Enable\" to turn it back on.";
